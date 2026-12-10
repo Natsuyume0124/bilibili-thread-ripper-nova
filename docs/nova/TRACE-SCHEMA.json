@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BTR NOVA local N9 trace event",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "sequence", "at_ms", "type"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "sequence": { "type": "integer", "minimum": 1 },
+    "at_ms": { "type": "number", "minimum": 0 },
+    "type": {
+      "enum": [
+        "observer_attached", "observer_detached", "media_load_start", "data_ready", "data_loaded",
+        "can_play", "play_requested", "playing", "paused", "rate_changed", "seek_started",
+        "seek_completed", "stall_started", "stall_recovered", "media_ended", "media_error",
+        "page_hidden", "page_visible", "first_frame_presented", "frame_telemetry_unsupported",
+        "network_sample"
+      ]
+    },
+    "ready_state": { "type": "integer", "minimum": 0, "maximum": 4 },
+    "network_state": { "type": "integer", "minimum": 0, "maximum": 3 },
+    "buffer_ahead_seconds": { "type": "number", "minimum": 0, "maximum": 3600 },
+    "playback_rate": { "type": "number", "minimum": 0.0625, "maximum": 16 },
+    "duration_ms": { "type": "number", "minimum": 0, "maximum": 86400000 },
+    "paused": { "type": "boolean" },
+    "visibility": { "enum": ["visible", "hidden"] },
+    "source": { "const": "actual_request" },
+    "route_id": { "type": "string", "pattern": "^route_[1-9][0-9]{0,2}$" },
+    "request_class": { "enum": ["audio", "video", "metadata", "unknown"] },
+    "outcome": { "enum": ["success", "timeout", "http-refused", "range-mismatch", "abort", "network-error"] },
+    "http_status": { "type": "integer", "minimum": 100, "maximum": 599 },
+    "bytes": { "type": "integer", "minimum": 0 }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "type": { "const": "network_sample" } } },
+      "then": { "required": ["source", "route_id", "request_class", "outcome"] },
+      "else": { "not": { "anyOf": [ { "required": ["source"] }, { "required": ["route_id"] }, { "required": ["request_class"] }, { "required": ["outcome"] } ] } }
+    }
+  ]
+}

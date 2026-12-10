@@ -1,0 +1,27 @@
+{
+  "goldenArchive": "BTR-2026.10.8.0-fork-UNSIGNED-PREPARED-NOT-RELEASED.zip",
+  "goldenArchiveSha256": "b9c78130986dd4f2bf6a5ca5cd6ec301851ecae6840c11db48c4f7f031a45638",
+  "files": {
+    "src/bridge.js": "bbbdd9d7b14a561d723c1a393e1977b246e685e1913e1e62a9eb124efb50cb7d",
+    "src/cdn-resolver.js": "56acdbe8b03d1fbb9146f3d5f77c258007b61dd27d23ce10ba8fa120cc11ed05",
+    "src/fallback-policy.js": "4f85b25f667cfcdac826847d2e59c40a9a66204a4c789f8022f38015883b3def",
+    "src/idm-downloader.js": "ab6b662ad14663221dbaa8515d4d292c0d5b38c6726154b161af88ec87daf504",
+    "src/live-core.js": "314ee29a7be9241f71de9488b8944973c6ab539db367614fa2d279814634203e",
+    "src/live-hook.js": "168a72f2d67c4155ac998973dfc1bfc83116e170142f2267dc97b2970ec5040e",
+    "src/native-mse-player.js": "bfa4b6c0238db55455ab36dca615c1b8017823462e4669b1d0f32aec76d5f873",
+    "src/native-range-transport.js": "980816edb16eb9111803701d2d066173379dba39bae0098239b5202c85ce6ddc",
+    "src/notification-view.js": "a1dde6a3b406dd74156e31afb54260348e8fead7fd9fd1b023f4b3d8f05b8899",
+    "src/page-hook.js": "aa7b6335651c59d495b648c81a6eebe035a95ec68319d7f73e292469cdf542a9",
+    "src/range-core.js": "973d435bf7a767fe2a59564eb9f09febf3013cdeeb05d7abc581818b680e3b56",
+    "src/region-resolver.js": "130220423178578817705dded1032f1e2aee9d74c45db043c029414475670768",
+    "src/region-session.js": "76a8e4e680f66dfb34dfb9eaebe10c22c7590d4f8cb1b82ae0663e29d7cfbb65",
+    "src/runtime-notices.js": "54763461c5b6b167cf879612a2e1d0c6a71cebbde02e2702669a1fc7a2be7564",
+    "src/settings-panel.js": "4a865ef0d45ecde350b5b0d2fa2dcdd42abbde108091c3374c678730c62dda9f",
+    "src/sidx.js": "8ef4d1a4801bf71bfb388dc683c8bf22edad9b78acc8837c3fe2e2ee9e987306",
+    "src/takeover-breaker.js": "0c52832c27868d008bb1269083fd43dfb7cc4580eb5482e8161704d5572db5e5",
+    "region-companion/src/content-bridge.js": "0242bbc42706a9ea4ec56795859da395de494dae02a32b1d804ae83bb720465b",
+    "region-companion/src/health-state.mjs": "6c1889b20cc50c6d6398206da8f02537692abf958513f299d4681d2a14b9b59b",
+    "region-companion/src/pac.mjs": "f131ca9f717c6ea6c7065b232df9cdf2b89daf50531a6b2789cd67be40ab45da",
+    "region-companion/src/service-worker.js": "ecd01dcd9f5d41698b7996c1b4697cbda8ce614e80f1b06f4899165354bb5f52"
+  }
+}

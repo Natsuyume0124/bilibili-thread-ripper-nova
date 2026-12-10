@@ -1,0 +1,106 @@
+{
+  "header": [
+    [
+      "name",
+      "Bilibili Thread Ripper · Stability & Region Fork"
+    ],
+    [
+      "namespace",
+      "https://github.com/MrTangLuyao/Bilibili-thread-ripper#stability-region-fork"
+    ],
+    [
+      "version",
+      "{version}"
+    ],
+    [
+      "description",
+      "Stable fork focused on playback reliability, anti-stall behavior, high-bitrate playback stability, and optional Region Companion support."
+    ],
+    [
+      "icon",
+      "https://raw.githubusercontent.com/MrTangLuyao/Bilibili-thread-ripper/main/icons/icon-128.png"
+    ],
+    [
+      "author",
+      "MrTangLuyao (original author)"
+    ],
+    [
+      "contributor",
+      "Stability & Region fork modifications"
+    ],
+    [
+      "license",
+      "MIT"
+    ],
+    [
+      "homepageURL",
+      "https://github.com/MrTangLuyao/Bilibili-thread-ripper"
+    ],
+    [
+      "source",
+      "https://github.com/MrTangLuyao/Bilibili-thread-ripper"
+    ],
+    [
+      "match",
+      "https://*.bilibili.com/*"
+    ],
+    [
+      "run-at",
+      "document-start"
+    ],
+    [
+      "grant",
+      "GM_registerMenuCommand"
+    ],
+    [
+      "grant",
+      "GM_addElement"
+    ],
+    [
+      "grant",
+      "unsafeWindow"
+    ],
+    [
+      "grant",
+      "GM.getValue"
+    ],
+    [
+      "grant",
+      "GM.setValue"
+    ],
+    [
+      "grant",
+      "GM_addValueChangeListener"
+    ],
+    [
+      "sandbox",
+      "JavaScript"
+    ],
+    [
+      "inject-into",
+      "content"
+    ]
+  ],
+  "pageFiles": [
+    "user_scripts/adapter/storage-shim.js",
+    "src/range-core.js",
+    "src/region-session.js",
+    "src/cdn-resolver.js",
+    "src/sidx.js",
+    "src/idm-downloader.js",
+    "src/native-mse-player.js",
+    "src/native-range-transport.js",
+    "src/fallback-policy.js",
+    "src/takeover-breaker.js",
+    "src/region-resolver.js",
+    "src/runtime-notices.js",
+    "src/settings-panel.js",
+    "src/page-hook.js",
+    "src/live-core.js",
+    "src/live-hook.js",
+    "src/notification-view.js",
+    "src/bridge.js"
+  ],
+  "loader": "user_scripts/adapter/loader.js",
+  "output": "user_scripts/bilibili-thread-ripper-stability-region-{version}.user.js"
+}

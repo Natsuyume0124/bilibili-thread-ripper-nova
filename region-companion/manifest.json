@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Bilibili Thread Ripper - Stability & Region Fork Companion",
+  "version": "2026.10.1.0",
+  "version_name": "2026.10.1.0-fork",
+  "description": "Optional Bilibili playurl routing for the BTR Stability & Region Fork.",
+  "permissions": ["proxy", "storage"],
+  "host_permissions": [
+    "https://www.bilibili.com/*"
+  ],
+  "background": {
+    "service_worker": "src/service-worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.bilibili.com/*"],
+      "js": ["src/content-bridge.js"],
+      "run_at": "document_start"
+    }
+  ]
+}
