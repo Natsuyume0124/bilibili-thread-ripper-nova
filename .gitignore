@@ -4,7 +4,7 @@ private/
 
 # 本地构建结果
 dist/*
-!dist/BTR-NOVA-*-experimental.user.js
+!dist/*.user.js
 *.crx
 *.zip
 

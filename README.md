@@ -18,7 +18,17 @@ B 站影片的多執行緒下載與播放加速腳本。它接手 bilibili.com �
 
 原版和實驗版**擇一安裝**就好，不要同時啟用。
 
-舊版（NOVA 0.7.3 和 2026.10.8.0-fork 穩定版）保留在 [`v0.7.3` 標籤](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/tree/v0.7.3)。
+### 歷史版本（回退用）
+
+新版有問題時，可以裝回舊版。舊版會一直留在 `dist/`：
+
+| 版本 | 安裝連結 | 說明 |
+| --- | --- | --- |
+| NOVA 0.8.0（目前） | [安裝](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.0-experimental.user.js) | 原版 2026.12.9.1 + NOVA + 地區解鎖面板 |
+| NOVA 0.7.3 | [安裝](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.7.3-experimental.user.js) | 舊的 2026.10.8.0-fork 底層 + NOVA |
+| 2026.10.8.0-fork 穩定版 | [安裝](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/bilibili-thread-ripper-stability-region-2026.10.8.0-fork.user.js) | 舊的穩定版，沒有 NOVA |
+
+回退方法見[教學的「回退到舊版」](docs/TUTORIAL.zh-TW.md#回退到舊版)。
 
 ## 快速開始
 
