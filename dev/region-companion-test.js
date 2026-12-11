@@ -16,7 +16,6 @@ function chromiumSanitizedPacInput(actualUrl) {
   const healthModule = await import("../region-companion/src/health-state.mjs");
   const { clearRegionFailure, createRegionFailureState, getRegionHealth, recordRegionFailure, regionBackoffRemaining, setRegionHealth } = healthModule;
   const manifest = JSON.parse(fs.readFileSync(path.resolve(root, "region-companion/manifest.json"), "utf8"));
-  const forkVersion = fs.readFileSync(path.resolve(root, "scripts/build.mjs"), "utf8").match(/FORK_VERSION = "([^"]+)"/)[1];
 
   assert.equal(normalizeRegionMode("off"), "off");
   assert.equal(normalizeRegionMode("hkmt"), "hkmt");
@@ -108,19 +107,16 @@ function chromiumSanitizedPacInput(actualUrl) {
   // Region Companion artifact.
   assert.equal(manifest.version, "2026.10.1.0");
   assert.equal(manifest.version_name, "2026.10.1.0-fork");
-  assert.notEqual(manifest.version_name, forkVersion);
   for (const forbidden of ["cookies", "webRequest", "declarativeNetRequest"]) {
     assert.equal(manifest.permissions.includes(forbidden), false);
   }
   const workerSource = fs.readFileSync(path.resolve(root, "region-companion/src/service-worker.js"), "utf8");
   const contentBridge = fs.readFileSync(path.resolve(root, "region-companion/src/content-bridge.js"), "utf8");
-  const settingsSource = fs.readFileSync(path.resolve(root, "src/settings-panel.js"), "utf8");
-  assert.match(settingsSource, /Chrome PAC 看不到 HTTPS 路徑/);
-  assert.match(settingsSource, /Region proxy scope/);
-  assert.match(settingsSource, /www\.bilibili\.com/);
-  assert.match(settingsSource, /api\.bilibili\.com/);
-  assert.match(settingsSource, /整個 HTTPS host/);
-  assert.match(settingsSource, /加密的 Cookie/);
+  // The experimental build's panel says what the route covers before it is turned on.
+  const panelSource = fs.readFileSync(path.resolve(root, "scripts/nova/build.mjs"), "utf8");
+  assert.match(panelSource, /www\.bilibili\.com 和 api\.bilibili\.com 的所有 HTTPS 連線都會經過第三方代理/);
+  assert.match(panelSource, /看不到內容和 Cookie/);
+  assert.match(panelSource, /影片 CDN 仍然直連/);
   assert.doesNotMatch(workerSource, /document\.cookie|GM_xmlhttpRequest|fetch\s*\(/);
   assert.doesNotMatch(contentBridge, /document\.cookie|fetch\s*\(|XMLHttpRequest/);
 

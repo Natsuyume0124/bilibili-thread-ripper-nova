@@ -3,27 +3,48 @@
 <head><meta charset="utf-8"><title>BTR 油猴脚本测试</title></head>
 <body style="margin:0;background:#21232b;color:#eee;font:16px system-ui">
   <div style="padding:24px">BTR 油猴脚本测试（页面里没有扩展接口）</div>
-  <div id="bilibili-player"><div class="bpx-player-container" style="width:960px;height:540px;background:#2b2f40">
+  <div id="bilibili-player"><div class="bpx-player-container" style="position:relative;width:960px;height:540px;background:#2b2f40">
     <video style="width:100%;height:100%" muted></video>
     <div class="bpx-player-ctrl-setting-menu-right"><div class="bpx-player-ctrl-setting-others">其他设置</div></div>
+    <div class="bpx-player-context-area"><ul class="bpx-player-contextmenu" style="position:absolute;margin:0;top:100px;left:100px"></ul></div>
+    <div class="bpx-player-info-panel"><div class="info-line"><span class="info-title">Video Host:</span><span class="info-data">native-video.bilivideo.com</span></div></div>
   </div></div>
   <script>
     // ?mode=sandbox imitates a userscript manager that runs the script outside the page:
     // unsafeWindow is another object and the manager provides its menu and injection APIs.
     const sandbox = new URLSearchParams(location.search).get("mode") === "sandbox";
     const gm = new URLSearchParams(location.search).get("gm");
+    // ?scripts=canary: only the Canary is installed; ?scripts=both: the released script and the
+    // Canary are both switched on, in that order.
+    const scripts = new URLSearchParams(location.search).get("scripts") || "stable";
     // ?gmstore=2: another manager's storage, empty at first (a viewer who moved to another one).
     window.__gmStoreId = new URLSearchParams(location.search).get("gmstore") || "1";
     history.replaceState(null, "", "/video/BV1userA0001");
     window.__INITIAL_STATE__ = { videoData: { bvid: "BV1userA0001", cid: 101 } };
-    window.__playinfo__ = { data: { dash: { video: [{ id: 80, baseUrl: "https://test.bilivideo.com/notice.m4s" }], audio: [] } } };
-    window.__userscriptTest = { calls: [], menus: [], injected: 0, statusRequests: 0 };
+    window.__playinfo__ = { data: { dash: { video: [], audio: [] } } };
+    window.__userscriptTest = { calls: [], menus: [], injected: 0, statusRequests: 0, replies: {} };
+    // Bilibili's player builds the menu of a right click anew every time, and takes it away
+    // a moment after the next press of a button, wherever that is.
+    document.querySelector(".bpx-player-container").addEventListener("contextmenu", event => {
+      event.preventDefault();
+      const menu = document.querySelector(".bpx-player-contextmenu");
+      menu.innerHTML = '<li data-action="keyboard">快捷键说明</li><li data-action="info">视频统计信息</li>';
+      menu.style.display = "";
+      clearTimeout(window.__menuGoes);
+    });
+    document.addEventListener("mousedown", event => {
+      if (event.button === 0) window.__menuGoes = setTimeout(() => { document.querySelector(".bpx-player-contextmenu").style.display = "none"; }, 100);
+    }, true);
+    // How many answers each settings request gets from the manager's side of the script.
+    document.addEventListener("btr-userscript-storage-reply", event => {
+      try { const id = JSON.parse(event.detail).id; __userscriptTest.replies[id] = (__userscriptTest.replies[id] || 0) + 1; } catch (_error) {}
+    });
     window.addEventListener("message", event => { if (event.data?.type === "get-stats") __userscriptTest.statusRequests += 1; });
     window.fetch = async input => {
       const url = new URL(String(input), location.href);
       return new Response(JSON.stringify(url.pathname.endsWith("/view")
         ? { code: 0, data: { bvid: url.searchParams.get("bvid"), cid: 101, pages: [{ cid: 101 }] } }
-        : { code: 0, data: { dash: { video: [{ id: 80, baseUrl: "https://test.bilivideo.com/notice.m4s" }], audio: [] } } }), { headers: { "content-type": "application/json" } });
+        : { code: 0, data: { dash: { video: [], audio: [] } } }), { headers: { "content-type": "application/json" } });
     };
     // The userscript still loads the real player core; this page keeps a fake one so no media is needed.
     const factory = {
@@ -31,7 +52,8 @@
         const video = options.container.querySelector("video");
         __userscriptTest.calls.push({ options });
         setTimeout(() => options.onState({ playerState: "ready", quality: "1080P", codec: "av1", activeThreads: 3 }), 0);
-        return { video, applySettings() {}, destroy() {} };
+        return { video, applySettings() {}, destroy() {},
+          getDebug: () => ({ codec: "av1", videoBandwidth: 382000, audioBandwidth: 111000, width: 1280, height: 720, frameRate: 25, underflowRebuffers: 1, tracks: [{ kind: "video", nextIndex: 5, segments: 80 }] }) };
       }
     };
     Object.defineProperty(window, "__BILI_NATIVE_MSE_PLAYER_FACTORY__", { configurable: false, get: () => factory, set() {} });
@@ -60,7 +82,9 @@
         return element;
       };
     }
+    for (const file of scripts === "both" ? ["userscript-test", "userscript-test-canary"] : [scripts === "canary" ? "userscript-test-canary" : "userscript-test"]) {
+      document.write(`<script src="/dist/${file}.user.js"><\/script>`);
+    }
   </script>
-  <script src="/dist/userscript-test.user.js"></script>
 </body>
 </html>

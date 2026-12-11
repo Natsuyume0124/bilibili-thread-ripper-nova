@@ -16,11 +16,6 @@
 //   cap  - every request has its own speed limit (a throttled connection), the nodes have
 //          plenty, and the viewer's line carries 100 Mbit/s in total.
 // These are simulations. They show regressions and mechanisms, not what a real route gains.
-//
-// BTR_BENCH_NOVA_TAKEOVER=1 loads NOVA's transport observer (from <dir>/nova) into the current
-// run with the takeover switch on, so N1 orders the addresses after each piece's first. Give
-// the same directory twice to compare the switch off and on. BTR_BENCH_REPEATS sets the runs
-// per side (default 3; the median is shown).
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -33,28 +28,13 @@ if (!baselineDir) {
   process.exit(1);
 }
 
-const novaTakeover = process.env.BTR_BENCH_NOVA_TAKEOVER === "1";
-const repeats = Math.max(1, Math.min(15, Number(process.env.BTR_BENCH_REPEATS) || 3));
-
-function load(dir, nova = false) {
+function load(dir) {
   const context = vm.createContext({ URL, AbortController, DOMException, Response, ReadableStream, Headers, Uint8Array, Promise, Date, setTimeout, clearTimeout, performance, console });
   context.globalThis = context;
   for (const file of ["range-core.js", "cdn-resolver.js", "idm-downloader.js"]) {
     vm.runInContext(fs.readFileSync(path.join(dir, file), "utf8"), context, { filename: `${dir}/${file}` });
   }
-  let observer = null;
-  if (nova) {
-    context.navigator = { connection: { effectiveType: "4g" } };
-    for (const file of ["feature-flags.js", "telemetry.js", "route-intelligence.js", "buffer-forecaster.js", "transport-observer.js"]) {
-      vm.runInContext(fs.readFileSync(path.join(dir, "nova", file), "utf8"), context, { filename: `${dir}/nova/${file}` });
-    }
-    const flags = context.__BTR_NOVA_FEATURE_FLAGS__.createFeatureFlags();
-    flags.setControlledMode(true);
-    const bridge = context.__BTR_NOVA_TRANSPORT_OBSERVER__.createTransportObserver({ root: context });
-    bridge.install();
-    observer = bridge.connect({ flags, telemetry: null });
-  }
-  return { cdn: context.__BILI_CDN_RESOLVER_FACTORY__, idm: context.__BILI_IDM_DOWNLOADER_FACTORY__, observer };
+  return { cdn: context.__BILI_CDN_RESOLVER_FACTORY__, idm: context.__BILI_IDM_DOWNLOADER_FACTORY__ };
 }
 
 const HOSTS = [
@@ -237,24 +217,14 @@ const SCENARIOS = {
     const results = {};
     for (const [label, dir] of [["baseline", baselineDir], ["current", currentDir]]) {
       const runs = [];
-      const takeovers = [];
-      for (let repeat = 0; repeat < repeats; repeat += 1) {
-        const build = load(dir, novaTakeover && label === "current");
-        runs.push(await runScenario(build, scenario));
-        if (build.observer) takeovers.push(build.observer.snapshot().takeover);
-      }
+      for (let repeat = 0; repeat < 3; repeat += 1) runs.push(await runScenario(load(dir), scenario));
       runs.sort((a, b) => a.wallMs - b.wallMs);
-      results[label] = runs[Math.floor(runs.length / 2)]; // median
-      if (takeovers.length) {
-        const sum = (key) => takeovers.reduce((total, entry) => total + entry[key], 0);
-        results[label].takeover = `asked ${sum("asked")}, reordered ${sum("applied")}, hedge target changed ${sum("hedgeTargetChanged")}`;
-      }
+      results[label] = runs[1]; // median of three
     }
     console.log(`\n=== ${name} ===`);
     for (const [label, run] of Object.entries(results)) {
       console.log(`${label.padEnd(8)} wall ${String(run.wallMs).padStart(6)} ms  goodput ${run.goodputMBps.toFixed(2).padStart(6)} MB/s  waste ${(run.wasteRatio * 100).toFixed(1).padStart(5)}%  requests ${String(run.requests).padStart(4)}  first segment ${String(run.firstSegmentMs).padStart(5)} ms  worst ${String(run.maxSegmentMs).padStart(5)} ms  busy nodes ${run.busyHosts.toFixed(1)}  per node ${run.perHost}`);
     }
-    if (results.current.takeover) console.log(`takeover (all runs): ${results.current.takeover}`);
     console.log(`speedup ×${(results.baseline.wallMs / results.current.wallMs).toFixed(2)}`);
   }
 })().catch((error) => { console.error(error); process.exitCode = 1; });

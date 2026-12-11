@@ -1,5 +1,27 @@
 # NOVA experimental checkpoints
 
+## 0.8.0 Experimental — NOVA and Region unlock on upstream BTR 2026.12.9.1
+
+- **New base.** Built on upstream MrTangLuyao/Bilibili-thread-ripper 2026.12.9.1 (commit 4509919, smooth quality switch) instead of our 2026.10.8.0 fork. Everything upstream changed since 0.9.4.3 comes along: the reworked settings panel, the smooth quality switch, its own retake limits and fixes.
+- **One upstream file changed:** `src/idm-downloader.js`. It gains the attempt observer and route advisor NOVA needs (registered once, in the loading turn), with each attempt's role, kind and outcome; upstream's speed order is kept when no advisor is registered or it declines. Tests: `dev/nova/downloader-roles.test.js`.
+- **The seal** (`src/nova/baseline-source-seals.json`) now records a hash of every other page file, the loader and `meta.json` at upstream tag 2026.12.9.1 (LF, no BOM); the build refuses to run if any of them differs. `node scripts/nova/build.mjs --reseal <tag>` writes it for a new tag.
+- **Header:** name, namespace and storage namespace stay as in 0.7.x, so 0.8.0 updates 0.7.3 in place and keeps its settings. Upstream's `@icon`, `@updateURL` and `@downloadURL` are removed: the experimental build loads nothing remote and does not update itself.
+- **NOVA in the panel:** the block "NOVA（實驗）" sits on the panel's first page, after 运行状态, greyed while BTR is off. Same switch and status line as 0.7.3. Upstream's 恢复默认设置 does not touch it.
+- **Region unlock, reworked for the new base.** The Region Companion extension comes along unchanged. On the BTR side, `src/region/region-control.js` speaks the Companion's window-message protocol, and the panel gains "地區解鎖" (關閉／港澳台／大陸), hidden until the Companion answers and with the proxy scope stated: all HTTPS to www.bilibili.com and api.bilibili.com goes through the third-party proxy; other hosts and the video CDN stay direct. A change of region reloads the page, so Bilibili's own page and BTR's normal takeover fetch through the route; the first playback through it reports the route healthy. Upstream's files stay unchanged. Not ported: 0.7.x's own player for a page whose native player never appears under a region route; that depended on the old page hook.
+- **Our stability fixes, checked against upstream one by one:**
+  - storage write never answered: upstream's page side does not queue writes; a probe with an unanswered write shows the next write answered. Not needed.
+  - one-fatal latch and `committedOwnerKept`: upstream's smooth switch changes quality inside the playing session, and `fatal()` ignores a session that is no longer current. Not needed.
+  - takeover breaker: upstream retries a failed takeover three times with 4/8/16 s pauses, then leaves Bilibili's player. Not ported.
+  - playing after Bilibili's own source change: upstream fixed it its own way (#65). Not needed.
+  - a seek's wait counted as a stall: upstream only reports that count. Not needed.
+  - a node that answered counting as measured: the regression it fixed was our own; upstream never had it.
+  - a seek into the last seconds: `dev/native-mse-test.js` no longer calls `play()` again while the end plays, as a viewer would not; upstream's player still reaches the end with avc, av1 and hevc. Not needed.
+  - replaying an ended video: upstream resumes a restart from an ended video itself (read in the code, not tested separately).
+- **Fixed in the port:** a `"use strict"` in the region module made the whole bundle a syntax error; a test now compiles the bundle. Text inserted by the build is inserted literally.
+- **Tests:** `node --test dev/nova/*.test.js dev/region/*.test.js` 112/112; `dev/region-companion-test.js` PASS; upstream's `node dev/run-tests.js` all pass with `BTR_CHROME_PATH` set to the installed Chrome, real video included. Without it, upstream's runner uses Playwright's own Chromium, which is not installed here: six browser tests failed for that reason only. The 0.7.3 tests under `dev/repair/` belonged to the old player and do not come along.
+- **Checked in Chrome on bilibili.com** (Tampermonkey 5.5.1, installed over 0.7.3, signed in, muted): BTR took over (MSE); the page sees no `GM`, menu command, manager bridge, NOVA panel view or Region control; the panel shows "v0.8.0-experimental · BTR 2026.12.9.1" and the NOVA block on its first page with the takeover still on from 0.7.3; the Region block stays hidden without the Companion. `click()`, a dispatched composed click and a synthetic `change` left the switch as it was; a real click turned it off, the choice held across a reload, and a real click turned it on again. `player.requestQuality(80)` from 4K kept the same element and media source with no pause or `waiting` event, and playback went on. Not checked: the Region route itself, which needs the Companion loaded.
+- Candidate SHA-256: `94a0564bcb2fe0dbea7b47a3fdd835ac2d35c65f098f4a5d87a2b45feb1dfa69` (two builds byte-identical).
+
 ## 0.7.3 Experimental — an outside review adopted in part, and the takeover switch secured
 
 - Built on 0.7.0. ChatGPT reviewed 0.7.0 and proposed 0.7.1/0.7.2. Its repairs were read one by one; most are adopted (root CHANGELOG lists them). Its tests come along in `dev/repair/`.

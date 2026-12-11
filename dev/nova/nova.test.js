@@ -69,14 +69,14 @@ test("all systems default off; shadow flags cannot enable controlled mode", () =
   }
 });
 
-test("0.7.3 bundle verifies frozen seals and installs the shadow observer before player capture", async () => {
+test("bundle verifies the upstream seal and installs the shadow observer before player capture", async () => {
   const { buildNovaUserscript, NOVA_VERSION } = await import("../../scripts/nova/build.mjs");
   const source = buildNovaUserscript();
-  const observer = source.indexOf("/* NOVA 0.7.3 transport observer and takeover advisor, fed by the downloader's attempt records */");
+  const observer = source.indexOf("/* NOVA transport observer and takeover advisor, fed by the downloader's attempt records */");
   const downloader = source.indexOf("/* src/idm-downloader.js */");
   assert.ok(downloader >= 0 && observer > downloader, "the observer registers after the downloader factory exists");
   const player = source.indexOf("/* src/native-mse-player.js */");
-  assert.equal(NOVA_VERSION, "0.7.3-experimental");
+  assert.equal(NOVA_VERSION, "0.8.0-experimental");
   assert.ok(observer >= 0 && player > observer, "factory hook installation precedes frozen native player imports");
   assert.doesNotMatch(source, /__BTR_NOVA_TRANSPORT_BRIDGE__/, "the transport bridge is never put on the page's global object");
   const pageCodeEnd = source.indexOf("/* NOVA per-load command key");
@@ -88,7 +88,13 @@ test("0.7.3 bundle verifies frozen seals and installs the shadow observer before
   assert.match(source, /NOVA page-realm session and bounded manager bridge/);
   assert.match(source, /NOVA manager-realm preferences and menus/);
   assert.match(source, /BTR NOVA Experimental/);
-  assert.doesNotMatch(source, /^\/\/ @(?:require|connect|updateURL|downloadURL)\b/m);
+  assert.doesNotMatch(source, /^\/\/ @(?:require|resource|connect|icon|updateURL|downloadURL)\b/m);
+});
+
+test("the whole NOVA bundle compiles", async () => {
+  const { buildNovaUserscript } = await import("../../scripts/nova/build.mjs");
+  const vmModule = require("node:vm");
+  assert.doesNotThrow(() => new vmModule.Script(buildNovaUserscript(), { filename: "BTR-NOVA.user.js" }));
 });
 
 test("same-realm NOVA bridge initializes one session and seven manager menus", async () => {

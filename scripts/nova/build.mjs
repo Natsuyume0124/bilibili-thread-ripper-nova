@@ -1,27 +1,20 @@
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { buildUserscript } from "../build.mjs";
+import { buildUserscript, meta } from "../build.mjs";
 
-export const NOVA_VERSION = "0.7.3-experimental";
-const BASELINE_BUILD_VERSION = "2026.10.8.0-fork";
+export const NOVA_VERSION = "0.8.0-experimental";
+// NOVA is built on top of an unchanged upstream release: MrTangLuyao/Bilibili-thread-ripper at
+// this tag. src/nova/baseline-source-seals.json holds the hash of every upstream file the build
+// reads, so a file changed by accident is caught. Only the downloader may differ: it carries
+// the two NOVA hooks (the attempt observer and the route advisor). To move to a newer upstream
+// release, merge it, then run: node scripts/nova/build.mjs --reseal <tag>
+export const UPSTREAM_TAG = "2026.12.9.1";
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const SEALS_PATH = resolve(root, "src/nova/baseline-source-seals.json");
-// The sealed files are checked against the 0.5.0 commit that pins them. A file listed here may
-// differ from it in the working tree: the player carries the end-of-video, replay, seek-wait and
-// source-change intent repairs, the page hook (0.6.3) resumes a retake from that intent, and the
-// downloader (0.7.0) reports each network attempt to NOVA's registered shadow observer.
-// 0.7.3 adds repairs reviewed from an outside audit: the player's start position, ready state
-// and timings, the downloader's probe/hedge accounting, the CDN resolver's separate speed and
-// first-byte freshness, Compat's per-track warm-up and metadata ranges, and the live hook's
-// waiting-on-prefetch urgency.
-const GOLDEN_BASE_COMMIT = "4f7faf094d741b493567bef8dcb30e7e1f18a14b";
-const AUTHORIZED_GOLDEN_CHANGES = new Set([
-  "src/native-mse-player.js", "src/page-hook.js", "src/idm-downloader.js",
-  "src/cdn-resolver.js", "src/native-range-transport.js", "src/live-hook.js"
-]);
+const AUTHORIZED_UPSTREAM_CHANGES = new Set(["src/idm-downloader.js"]);
+export const PUBLIC_REPOSITORY = "https://github.com/Natsuyume0124/bilibili-thread-ripper-nova";
 const ADDON_FILES = [
   "src/nova/feature-flags.js",
   "src/nova/telemetry.js",
@@ -255,71 +248,99 @@ function sha256(bytes) {
 function replaceExactly(source, before, after, label) {
   const count = source.split(before).length - 1;
   if (count !== 1) throw new Error(`${label}: expected one match, found ${count}`);
-  return source.replace(before, after);
+  // A function replacement: "$&" and the like in the inserted code stay as they are.
+  return source.replace(before, () => after);
+}
+
+// Line endings are normalized, as the upstream builder does, so a checkout with CRLF matches.
+function sourceHash(relativePath) {
+  return sha256(readFileSync(resolve(root, relativePath), "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n"));
+}
+
+function sealedFiles() {
+  const files = [...meta.pageFiles, meta.loader].filter((file) => !AUTHORIZED_UPSTREAM_CHANGES.has(file));
+  return files.concat("user_scripts/adapter/meta.json").sort();
+}
+
+export function writeBaselineSeal(tag) {
+  const seal = { upstream: "MrTangLuyao/Bilibili-thread-ripper", tag, files: {} };
+  for (const file of sealedFiles()) seal.files[file] = sourceHash(file);
+  writeFileSync(SEALS_PATH, `${JSON.stringify(seal, null, 2)}\n`, "utf8");
+  return SEALS_PATH;
 }
 
 function verifyBaselineSeal() {
   const seal = JSON.parse(readFileSync(SEALS_PATH, "utf8"));
-  if (seal.goldenArchiveSha256 !== "b9c78130986dd4f2bf6a5ca5cd6ec301851ecae6840c11db48c4f7f031a45638") {
-    throw new Error("Unexpected BTR 8.0 Golden Baseline identity");
-  }
-  // The seal is checked against the pinned commit when this checkout has it. A copy without
-  // that history (the public repository starts from a fresh commit) still checks every
-  // frozen file against the sealed hashes below.
-  let hasBaseCommit = false;
-  try {
-    execFileSync("git", ["cat-file", "-e", `${GOLDEN_BASE_COMMIT}^{commit}`], { cwd: root, stdio: "ignore" });
-    hasBaseCommit = true;
-  } catch (_error) {
-    hasBaseCommit = false;
-  }
-  for (const [relativePath, expected] of Object.entries(seal.files || {})) {
-    if (hasBaseCommit) {
-      const pinned = sha256(execFileSync("git", ["show", `${GOLDEN_BASE_COMMIT}:${relativePath}`], { cwd: root }));
-      if (pinned !== expected) throw new Error(`Pinned Golden baseline seal mismatch: ${relativePath}`);
-    }
-    if (AUTHORIZED_GOLDEN_CHANGES.has(relativePath)) continue;
-    const actual = sha256(readFileSync(resolve(root, relativePath)));
-    if (actual !== expected) throw new Error(`Frozen baseline source changed: ${relativePath}`);
+  if (seal.tag !== UPSTREAM_TAG) throw new Error(`Upstream seal is for ${seal.tag}, this build expects ${UPSTREAM_TAG}`);
+  const expected = sealedFiles();
+  const sealed = Object.keys(seal.files || {}).sort();
+  if (JSON.stringify(expected) !== JSON.stringify(sealed)) throw new Error("Upstream seal does not list exactly the files the build reads");
+  for (const file of expected) {
+    if (sourceHash(file) !== seal.files[file]) throw new Error(`Upstream source changed outside the NOVA hooks: ${file}`);
   }
   return seal;
 }
 
 function rebrandHeader(bundle, version) {
   const replacements = [
-    [/^\/\/ @name\s+.*$/m, "// @name        BTR NOVA Experimental"],
-    [/^\/\/ @namespace\s+.*$/m, "// @namespace   https://btr-nova.invalid/experimental"],
-    [/^\/\/ @version\s+.*$/m, `// @version     ${version}`],
-    [/^\/\/ @description\s+.*$/m, "// @description Experimental BTR fork with opt-in, local-only NOVA telemetry and an opt-in NOVA route takeover switch"],
-    [/^\/\/ @contributor\s+.*$/m, "// @contributor BTR NOVA experimental research branch"]
+    [/^\/\/ @name\s+.*$/m, "// @name         BTR NOVA Experimental"],
+    [/^\/\/ @namespace\s+.*$/m, "// @namespace    https://btr-nova.invalid/experimental"],
+    [/^\/\/ @version\s+.*$/m, `// @version      ${version}`],
+    [/^\/\/ @description\s+.*$/m, "// @description  Bilibili 线程撕裂者的实验分支：本机 NOVA 遥测（默认关闭）与 NOVA 接管开关（默认关闭）"],
+    [/^\/\/ @homepageURL\s+.*$/m, `// @homepageURL  ${PUBLIC_REPOSITORY}`],
+    [/^\/\/ @supportURL\s+.*$/m, `// @supportURL   ${PUBLIC_REPOSITORY}/issues`]
   ];
   let result = bundle;
   for (const [pattern, replacement] of replacements) {
     if (!pattern.test(result)) throw new Error(`Userscript metadata field missing: ${pattern}`);
     result = result.replace(pattern, replacement);
   }
-  // A remote icon can cause a userscript manager to fetch an asset outside playback.
-  result = result.replace(/^\/\/ @icon\s+.*\r?\n/m, "");
+  // A remote icon can make a userscript manager fetch an asset outside playback. Upstream's
+  // update address would replace this build with upstream's own script, losing NOVA.
+  result = result.replace(/^\/\/ @icon\s+.*\r?\n/m, "")
+    .replace(/^\/\/ @updateURL\s+.*\r?\n/m, "")
+    .replace(/^\/\/ @downloadURL\s+.*\r?\n/m, "");
   return result;
 }
 
-// The takeover switch in BTR's own settings panel (0.7.3), patched into the bundle's copy of
-// src/settings-panel.js. The switch is not wrapped in a <label> and its text has no "for", so
-// nothing forwards a click to it. The manager handles the click; the panel only shows the state
-// the page bridge reports, at once and then every second while the panel is open.
-const PANEL_ROW_ANCHOR = '<div class="notice-row"><label for="live-enabled">直播加速（实验性）</label><label class="switch"><input id="live-enabled" type="checkbox" aria-label="直播加速（实验性）"><span></span></label></div>';
-const PANEL_ROW = '\n        <div class="notice-row" id="nova-takeover-row"><span>NOVA 接管（實驗）</span><span class="switch"><input id="nova-takeover" type="checkbox" aria-label="NOVA 接管（實驗）"><span></span></span></div>'
-  + '\n        <div id="nova-takeover-status" style="margin-top:6px;color:#8b93a5;font-size:11px;line-height:1.5"></div>';
-const PANEL_WIRING_ANCHOR = '    const floatingButton = $("floating-button");\n';
-const PANEL_WIRING = `    // NOVA 0.7.3: show the takeover switch's state; the manager handles the click itself.
+// The takeover switch in BTR's own settings panel, patched into the bundle's copy of
+// src/settings-panel.js as one more block on the panel's first page. Unlike upstream's rows it
+// has no <label>: neither the name nor the switch forwards a click to the input. The manager
+// handles the click; the panel only shows the state the page bridge reports, at once and then
+// every second while the panel is open.
+const PANEL_ROW_ANCHOR = '\n      </div>\n\n      <details id="advanced" class="advanced">';
+const PANEL_ROW = `
+        <div class="block" id="nova-takeover-block" data-needs-enabled>
+          <h2 class="block-title">NOVA（實驗）</h2>
+          <section class="list" aria-label="NOVA（實驗）">
+                <div class="row">
+                  <div class="row-line">
+                    <span class="row-title"><span class="row-name">NOVA 接管</span></span>
+                    <span class="switch"><input id="nova-takeover" type="checkbox" aria-label="NOVA 接管（實驗）"><span></span></span>
+                  </div>
+                  <p id="nova-takeover-status" style="margin:6px 0 0;color:var(--subtle);font-size:12px;line-height:1.5"></p>
+                </div>
+          </section>
+        </div>
+        <div class="block" id="region-block" data-needs-enabled style="display:none">
+          <h2 class="block-title">地區解鎖</h2>
+          <section class="mode-select" aria-label="地區解鎖">
+            <label><input type="radio" name="region-mode" value="off"><span>關閉</span></label>
+            <label><input type="radio" name="region-mode" value="hkmt"><span>港澳台</span></label>
+            <label><input type="radio" name="region-mode" value="mainland"><span>大陸</span></label>
+          </section>
+          <p id="region-status" style="margin:8px 0 0;color:var(--subtle);font-size:12px;line-height:1.5;white-space:pre-line"></p>
+          <p class="region-scope" style="margin:6px 0 0;color:var(--subtle);font-size:11px;line-height:1.5">開啟後，www.bilibili.com 和 api.bilibili.com 的所有 HTTPS 連線都會經過第三方代理（由 Region Companion 設定，連線加密，代理看得到主機名稱但看不到內容和 Cookie）；其他 B 站主機和影片 CDN 仍然直連。</p>
+        </div>`;
+const PANEL_WIRING_ANCHOR = "    const $ = (id) => shadow.getElementById(id);\n";
+const PANEL_WIRING = `    // NOVA: show the takeover switch's state; the manager handles the click itself.
     {
       const novaSwitch = $("nova-takeover");
       const novaStatus = $("nova-takeover-status");
       const novaView = typeof __btrNovaPanelView !== "undefined" ? __btrNovaPanelView : null;
       if (novaSwitch && novaStatus) {
         if (!novaView) {
-          $("nova-takeover-row").style.display = "none";
-          novaStatus.style.display = "none";
+          $("nova-takeover-block").style.display = "none";
         } else {
           const showNova = () => {
             try {
@@ -336,19 +357,46 @@ const PANEL_WIRING = `    // NOVA 0.7.3: show the takeover switch's state; the m
         }
       }
     }
+    // Region unlock: shown only once the optional Region Companion has answered on this page.
+    {
+      const regionBlock = $("region-block");
+      const regionStatus = $("region-status");
+      const region = typeof __btrRegionControl !== "undefined" ? __btrRegionControl : null;
+      if (regionBlock && regionStatus && region) {
+        const regionRadios = [...shadow.querySelectorAll('input[name="region-mode"]')];
+        const showRegion = () => {
+          regionBlock.style.display = region.connected() ? "" : "none";
+          const mode = region.mode();
+          for (const radio of regionRadios) radio.checked = radio.value === mode;
+          regionStatus.textContent = region.describe();
+        };
+        showRegion();
+        const stopRegion = region.onChange(showRegion);
+        if (!region.connected()) region.refresh();
+        for (const radio of regionRadios) {
+          radio.addEventListener("change", () => { if (radio.checked) region.choose(radio.value); });
+        }
+        const regionTimer = setInterval(() => {
+          if (!regionBlock.isConnected) { clearInterval(regionTimer); stopRegion(); }
+        }, 2000);
+      }
+    }
 `;
 
 function addPanelSwitch(bundle) {
-  bundle = replaceExactly(bundle, PANEL_ROW_ANCHOR, PANEL_ROW_ANCHOR + PANEL_ROW, "NOVA panel switch row");
+  bundle = replaceExactly(bundle, PANEL_ROW_ANCHOR, PANEL_ROW + PANEL_ROW_ANCHOR, "NOVA panel switch block");
   return replaceExactly(bundle, PANEL_WIRING_ANCHOR, PANEL_WIRING_ANCHOR + PANEL_WIRING, "NOVA panel switch state");
 }
 
 export function buildNovaUserscript(version = NOVA_VERSION) {
   if (version !== NOVA_VERSION) throw new Error(`Build version ${version} does not match this source checkpoint ${NOVA_VERSION}`);
   verifyBaselineSeal();
-  let bundle = buildUserscript(BASELINE_BUILD_VERSION);
+  // Upstream's builder takes a four-part version; the bundle carries it in two places (the
+  // header and the panel), both replaced with NOVA's own version below.
+  const baseVersion = `${UPSTREAM_TAG.split(".").length === 4 ? UPSTREAM_TAG : "0.0.0.0"}`;
+  let bundle = buildUserscript(baseVersion, { channel: "stable" });
   bundle = rebrandHeader(bundle, version.replace(/-experimental$/, ""));
-  bundle = bundle.replaceAll(BASELINE_BUILD_VERSION, version);
+  bundle = bundle.replaceAll(`v${baseVersion}`, `v${version} · BTR ${UPSTREAM_TAG}`);
 
   const originalGuard = 'if (document.documentElement?.hasAttribute("data-btr-userscript")) return;\n'
     + 'document.documentElement?.setAttribute("data-btr-userscript", "");';
@@ -356,12 +404,8 @@ export function buildNovaUserscript(version = NOVA_VERSION) {
     + 'document.documentElement?.setAttribute("data-btr-nova-userscript", "");\n'
     + 'document.documentElement?.setAttribute("data-btr-userscript", "");';
   bundle = replaceExactly(bundle, originalGuard, novaGuard, "NOVA dual-takeover guard");
+  // The page's own localStorage fallback stays apart from the plain BTR userscript's.
   bundle = replaceExactly(bundle, 'const PREFIX = "BTR_Userscript.";', 'const PREFIX = "BTR_NOVA_Experimental.";', "NOVA storage namespace");
-  // Moving to the manager's storage, this build's own earlier local copy comes before the plain
-  // BTR userscript's, which a NOVA install would otherwise import over its own settings.
-  bundle = replaceExactly(bundle, "earlier = localStorage.getItem(`BTR_Userscript.${area}`);",
-    "earlier = localStorage.getItem(`BTR_NOVA_Experimental.${area}`) || localStorage.getItem(`BTR_Userscript.${area}`);",
-    "NOVA storage migration order");
 
   const addon = ADDON_FILES.map((relativePath) => readFileSync(resolve(root, relativePath), "utf8")).join("\n");
   // The bridge stays in the page code's own scope, handed to the page bridge below and never
@@ -377,7 +421,23 @@ let __btrNovaTransportBridge = null;
   } catch (_error) {}
 })();
 `;
-  const observerInsertion = `\n/* NOVA 0.7.3 transport observer and takeover advisor, fed by the downloader's attempt records */\n${addon}\n${observerInstall}\n${buildPageRealmBridgeBootstrap()}\n/* src/native-mse-player.js */`;
+  const regionSource = readFileSync(resolve(root, "src/region/region-control.js"), "utf8");
+  const regionInstall = `
+/* Region unlock control: talks to the optional Region Companion, on www.bilibili.com only */
+var __btrRegionControl = null;
+;(() => {
+  try {
+    if (globalThis.top !== globalThis || globalThis.location.hostname !== "www.bilibili.com") return;
+    __btrRegionControl = createRegionControl({ root: globalThis });
+    __btrRegionControl.refresh();
+    // The Companion's content script may attach after this script: ask once more when the page is parsed.
+    globalThis.document.addEventListener("DOMContentLoaded", () => {
+      if (!__btrRegionControl.connected()) __btrRegionControl.refresh();
+    }, { once: true });
+  } catch (_error) { __btrRegionControl = null; }
+})();
+`;
+  const observerInsertion = `\n/* NOVA transport observer and takeover advisor, fed by the downloader's attempt records */\n${addon}\n${observerInstall}\n${buildPageRealmBridgeBootstrap()}\n/* src/region/region-control.js */\n${regionSource}\n${regionInstall}\n/* src/native-mse-player.js */`;
   bundle = replaceExactly(bundle, "\n/* src/native-mse-player.js */", observerInsertion, "NOVA pre-player observer bootstrap");
   bundle = addPanelSwitch(bundle);
   bundle = replaceExactly(bundle, "\n/* user_scripts/adapter/loader.js */",
@@ -390,7 +450,7 @@ let __btrNovaTransportBridge = null;
   if (close < 0) throw new Error("Baseline userscript wrapper terminator was not found");
   bundle = `${bundle.slice(0, close)}\n${bootstrap}${bundle.slice(close)}`;
 
-  if (/^\/\/ @(?:require|connect|updateURL|downloadURL)\b/m.test(bundle)) {
+  if (/^\/\/ @(?:require|resource|connect|icon|updateURL|downloadURL)\b/m.test(bundle)) {
     throw new Error("NOVA candidate must not load remote code or configure remote update/connect endpoints");
   }
   if (!bundle.includes("data-btr-nova-userscript") || !bundle.includes("BTR_NOVA_Experimental.")) {
@@ -410,6 +470,11 @@ export function writeNovaUserscript(outputPath = null, version = NOVA_VERSION) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
+  if (args[0] === "--reseal") {
+    if (args[1] !== UPSTREAM_TAG) throw new Error(`Set UPSTREAM_TAG to ${args[1]} in this file first, then reseal`);
+    console.log(`sealed upstream ${args[1]}: ${writeBaselineSeal(args[1])}`);
+    process.exit(0);
+  }
   let output = null;
   let version = NOVA_VERSION;
   for (let index = 0; index < args.length; index += 1) {

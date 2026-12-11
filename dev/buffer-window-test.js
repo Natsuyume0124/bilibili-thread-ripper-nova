@@ -13,14 +13,14 @@
   let clock = 0;
   let objectUrls = 0;
   let headerDownloads = 0;
+  let autoStalls = 0;
+  let paused = false;
 
-  let seekingNow = false;
   Object.defineProperty(video, "currentTime", { configurable: true, get: () => clock, set(value) { clock = Number(value) || 0; } });
-  Object.defineProperty(video, "seeking", { configurable: true, get: () => seekingNow });
-  // The fake object URL below is not a media source, so the real element fails to load it and
-  // reports MediaError 4. The player ends its session on an error of its own source (0.7.3); this
-  // test is about the buffer window, so the element reports no error.
-  Object.defineProperty(video, "error", { configurable: true, get: () => null });
+  Object.defineProperty(video, "paused", { configurable: true, get: () => paused });
+  video.pause = () => { paused = true; };
+  video.play = () => { paused = false; return Promise.resolve(); };
+  video.load = () => {};
   URL.createObjectURL = () => `${location.origin}/fake-media-source-${++objectUrls}`;
   URL.revokeObjectURL = () => {};
 
@@ -102,6 +102,7 @@
   // Every third segment is slow, so a batch that waits for all of its segments leaves a gap
   // that a sliding window does not.
   root.__BILI_IDM_DOWNLOADER_FACTORY__ = {
+    autoConcurrency: { newSession() {}, buffer() {}, stall() { autoStalls += 1; } },
     createDownloader: () => ({
       async downloadRange(range, _resolver, options) {
         const bytes = new Uint8Array(8);
@@ -130,28 +131,54 @@
     const result = document.getElementById("buffer-window-result");
     const errors = [];
     let state = null;
+    let nativeUiReady = false;
     const player = root.__BILI_NATIVE_MSE_PLAYER_FACTORY__.createNativePlayer({
       container: document.querySelector(".bpx-player-container"),
       playinfo: { data: { dash: { duration: SEGMENT_COUNT * SEGMENT_SECONDS, video: [representation(80, "video/mp4", "avc1.640028", 2000000)], audio: [representation(30280, "audio/mp4", "mp4a.40.2", 128000)] } } },
       initialTime: 0,
       initialResume: false,
-      getSettings: () => ({ enabled: true, mode: "mainland", concurrency: 32 }),
+      getSettings: () => ({ enabled: true, mode: "mainland", concurrency: 32, autoConcurrency: true }),
+      isNativeUiReady: () => nativeUiReady,
       nativeFetch: () => Promise.reject(new Error("no network in this test")),
       onState(next) { state = next; },
       onFatal(error) { errors.push(String(error?.message || error)); }
     });
 
-    // 45 seconds ahead of 0 is 23 segments.
+    // Do not fill the entire 45-second window while the page still loads its controls.
+    const uiDeadline = performance.now() + 4000;
+    while (performance.now() < uiDeadline && !(state?.bufferedAhead >= 10)) await sleep(25);
+    await sleep(250);
+    const limitedUntilUiReady = state?.bufferedAhead >= 10 && state.bufferedAhead <= 12
+      && started[10] === undefined && player.getDebug().uiBufferLimit === 10;
+    if (new URLSearchParams(location.search).has("ui-timeout")) {
+      root.__awaitingUiTimeout = true;
+      await new Promise(resolve => { root.__continueUiTimeoutTest = resolve; });
+    } else nativeUiReady = true;
+    video.dispatchEvent(new Event("timeupdate"));
+    // Once ready, 45 seconds ahead of 0 is 23 segments.
     const deadline = performance.now() + 8000;
     while (performance.now() < deadline && !(state?.bufferedAhead >= 44)) await sleep(25);
     const filledAhead = state?.bufferedAhead || 0;
+    // A control overlay disappearing later must not reapply the first-load budget.
+    nativeUiReady = false;
 
-    // Steady state only: the first segments are the startup ones, the last ones are cut
-    // short by the 45 second target.
+    // Steady state after the UI budget is released: skip its initial segments and the
+    // transition back to the full sliding window. The last ones stop at the 45-second target.
     const lateStarts = [];
-    for (let index = 3; index + 3 <= 15; index += 1) {
+    for (let index = 8; index + 3 <= 15; index += 1) {
       if (!(started[index + 3] < appended[index + 1])) lateStarts.push(index + 3);
     }
+
+    // The browser has not emitted "waiting" yet. A low video/audio buffer must stop
+    // the common media clock before audio can run past the last displayed video frame.
+    paused = false;
+    clock = 45.5;
+    video.dispatchEvent(new Event("timeupdate"));
+    const pausedBeforeUnderflow = paused && player.wantsToPlay() && autoStalls === 1;
+    const recoveryDeadline = performance.now() + 2000;
+    while (performance.now() < recoveryDeadline && paused) await sleep(25);
+    const resumedAfterRefill = !paused && player.getDebug().underflowRebuffers === 1;
+    video.pause();
 
     // Nothing is removed before 75 seconds, so the buffer first grows well past that point.
     clock = 40;
@@ -172,38 +199,32 @@
     const headersBeforeSeek = headerDownloads;
     const firstAfterSeek = Math.floor(150 / SEGMENT_SECONDS);
     delete started[firstAfterSeek];
-    // A browser seeking outside its buffer reports waiting until the new position is there.
-    // That wait is the seek's, not a stall: counted as one, two seeks made every later seek
-    // wait for 10 seconds of buffer instead of 6.
-    const waitsBeforeSeek = player.getDebug().startupWaitingEvents;
     clock = 150;
-    seekingNow = true;
     video.dispatchEvent(new Event("seeking"));
-    video.dispatchEvent(new Event("waiting"));
-    // The element finishes seeking before the buffer for the new position is back.
-    await sleep(20);
-    seekingNow = false;
-    video.dispatchEvent(new Event("seeked"));
-    video.dispatchEvent(new Event("waiting"));
     const seekDeadline = performance.now() + 4000;
     while (performance.now() < seekDeadline && !player.getDebug().lastSeekMs) await sleep(25);
-    const waitsAfterSeek = player.getDebug().startupWaitingEvents;
-    // A real stall, with nothing being sought, still counts.
-    await sleep(100);
-    video.dispatchEvent(new Event("waiting"));
-    const waitsAfterStall = player.getDebug().startupWaitingEvents;
-    const seek = { headersBeforeSeek, headersAfterSeek: headerDownloads, sessions: player.getDebug().sessionStarts, lastSeekMs: player.getDebug().lastSeekMs, startedAtTarget: Boolean(started[firstAfterSeek]), waitsBeforeSeek, waitsAfterSeek, waitsAfterStall };
+    const seek = { headersBeforeSeek, headersAfterSeek: headerDownloads, sessions: player.getDebug().sessionStarts, lastSeekMs: player.getDebug().lastSeekMs, startedAtTarget: Boolean(started[firstAfterSeek]) };
+    // The video's own files are recognised on any node and with any signature (#49); other
+    // files, and addresses that are not addresses at all, are not.
+    const ownsFiles = player.ownsMediaUrl("https://upos-hz-mirrorakam.akamaized.net/80.m4s?deadline=9&upsig=x")
+      && player.ownsMediaUrl("https://upos-sz-mirrorcos.bilivideo.com/30280.m4s")
+      && !player.ownsMediaUrl("https://upos-sz-mirrorali.bilivideo.com/81.m4s")
+      && !player.ownsMediaUrl("http://[");
     player.destroy({ resumeNative: false });
 
     const output = { errors, filledAhead, lateStarts, removalsAfterJump, removalsAfterSmallStep, removalsAfterLargeStep, seek };
     output.seekKeptHeaders = seek.headersBeforeSeek === 4 && seek.headersAfterSeek === 4 && seek.sessions === 1 && seek.lastSeekMs > 0 && seek.startedAtTarget;
-    output.seekWaitNotAStall = seek.waitsAfterSeek === seek.waitsBeforeSeek && seek.waitsAfterStall === seek.waitsBeforeSeek + 1;
+    output.pausedBeforeUnderflow = pausedBeforeUnderflow;
+    output.resumedAfterRefill = resumedAfterRefill;
+    output.ownsFiles = ownsFiles;
+    output.limitedUntilUiReady = limitedUntilUiReady;
+    output.uiBudgetReleased = player.getDebug().uiBufferLimit === 0;
     output.filled = filledAhead >= 44;
     output.keptWindowFull = lateStarts.length === 0;
     output.prunedOncePerStep = removalsAfterJump.video === 1 && removalsAfterJump.audio === 1
       && removalsAfterSmallStep.video === 1 && removalsAfterSmallStep.audio === 1
       && removalsAfterLargeStep.video === 2 && removalsAfterLargeStep.audio === 2;
-    output.pass = !errors.length && output.filled && output.keptWindowFull && output.prunedOncePerStep && output.seekKeptHeaders && output.seekWaitNotAStall;
+    output.pass = !errors.length && output.filled && output.keptWindowFull && output.prunedOncePerStep && output.seekKeptHeaders && pausedBeforeUnderflow && resumedAfterRefill && ownsFiles && limitedUntilUiReady && output.uiBudgetReleased;
     result.textContent = JSON.stringify(output);
     result.dataset.pass = String(output.pass);
   };

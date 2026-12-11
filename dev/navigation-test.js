@@ -77,9 +77,7 @@
     if (url.pathname === "/x/player/playurl") {
       apiRequests.push(url.href);
       if (url.origin !== "https://api.bilibili.com") return new Response("not found", { status: 404 });
-      // The resolver rejects a dash without a playable video address, as a real one would be.
-      const video = [{ id: 80, baseUrl: `https://test.bilivideo.com/${bvid}.m4s` }];
-      return new Response(JSON.stringify({ code: 0, data: { dash: { duration: 200, video, audio: [] }, marker: bvid } }), {
+      return new Response(JSON.stringify({ code: 0, data: { dash: { duration: 200, video: [], audio: [] }, marker: bvid } }), {
         status: 200,
         headers: { "content-type": "application/json" }
       });
@@ -133,10 +131,8 @@
       && output.playlistKeptPlaying
       && output.apiFallbackUsedCorrectOrigin
       && output.activePodKey === NEW_BVID
-      && output.debugVersion === "__BTR_VERSION__"
       && output.settingsPanelCount === 1
-      && output.settingsStrategy === "native-ui-progressive-mse-0.8-core"
-      && output.cdnOptions.join(",") === "smart,mainland,overseas,custom";
+      && output.cdnOptions.join(",") === "mainland,overseas,custom";
     result.textContent = JSON.stringify(output);
     result.dataset.pass = String(output.pass);
   }, 50);

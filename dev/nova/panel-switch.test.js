@@ -97,3 +97,17 @@ test("script clicks, other targets and patched accessors do not flip the switch"
   assert.equal(h.takeover(), false);
   assert.deepEqual(h.saved.filter(([key]) => key === "novaTakeoverEnabled"), []);
 });
+
+test("in the bundle, the switch sits on the panel's first page and nothing forwards a click to it", async () => {
+  const { buildNovaUserscript } = await import("../../scripts/nova/build.mjs");
+  const source = buildNovaUserscript();
+  const start = source.indexOf('<div class="block" id="nova-takeover-block"');
+  const end = source.indexOf('<div class="block" id="region-block"', start);
+  assert.ok(start > 0 && end > start && end < source.indexOf('<details id="advanced"', start), "the NOVA block comes before the advanced settings");
+  const block = source.slice(start, end);
+  assert.doesNotMatch(block, /<label/i, "no label wraps or names the switch");
+  assert.doesNotMatch(source, /for=["']nova-takeover["']/, "no label anywhere points at the switch");
+  assert.equal(source.split('id="nova-takeover"').length - 1, 1);
+  assert.match(source, /typeof __btrNovaPanelView !== "undefined"/, "the panel reads the view from the page code's scope");
+  assert.doesNotMatch(source, /window\.__btrNovaPanelView|globalThis\.__btrNovaPanelView/);
+});

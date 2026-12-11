@@ -1,153 +1,236 @@
-# 2026.10.7.6-fork — final intent and cross-platform hardening candidate
-
-- Retain player-scoped explicit Play/Pause authority during pre-candidate source settle.
-- Keep initial autoplay separate; candidate creation, final commit and native hand-back
-  inherit the latest explicit intent. Internal autoplay does not self-declare user Play.
-- Preserve all 141 handoff gates; add pre-candidate and failure-cleanup regressions.
-- Compare cross-platform ZIP payload, order and complete standard header metadata;
-  only explicitly attributed DEFLATE stream variation is accepted. Two local clean
-  builds must still be byte-identical. Original ZIP/Userscript/source seals remain exact.
-- Detect actual browser NOT RUN reasons; share portable Python launcher and bound probes.
-- Deprecate obsolete packaging and clean fixture timers after assertion/wait failure.
-- Document Owner-bound external authorization; official release remains fail-closed.
-- Browser, real-video and native Windows/macOS execution remain NOT RUN here.
-
-# 2026.10.7.5-fork — red-team correctness repairs
-
-- Preserve the committed playback target across internal source-load resets and rapid
-  owner replacement, while accepting genuine zero/sub-second seeks.
-- Preserve explicit Pause during startup and native hand-back at every valid position.
-- Bound owned sourceopen startup by the existing 20-second startup protection budget.
-- Execute real sealed deterministic tests in release validation; reject fabricated groups,
-  stale execution evidence, fail/skip claims and unauthenticated official approval.
-- Repair portable malicious ZIP fixtures and check raw names before reader normalization.
-- Add 95 native factory tests and 32 release adversarial cases; preserve frozen transport.
-- Candidate only; PM review/final red-team/live gate pending. Browser/live/Windows NOT RUN.
-
 # 更新日志
 
 本文件记录 Bilibili 线程撕裂者所有值得注意的变更。
 
 ## [Unreleased]
 
-- A seek into the last seconds of a playing video no longer leaves it paused there: the buffer wait ends once every track holds all its media.
-- A video that ended and is sent back to its start plays again instead of stopping on the first frame.
-- The waiting a seek causes is no longer counted as a stall. Two seeks used to make every later seek wait for 10 seconds of buffer instead of 6.
-- When Bilibili's own player installs a new video source while BTR plays, BTR takes the video over again and keeps playing. It used to stay paused, because the source change had already paused the element.
-- The downloader reports each network attempt to NOVA's one registered observer (NOVA 0.7.0). It can also ask one registered advisor how to order the addresses a piece tries after its first; it copies the answer once, uses it only when it is an exact reordering, and otherwise keeps its own order. Both can be registered only while the script that loads the downloader runs, so a page script cannot. Nothing is registered in the BTR build.
-- From an outside review of NOVA 0.7.0, adopted in NOVA 0.7.3:
-  - **Player.** A start position asked for by a new item or a region restart is kept, even 0 or one past where the old element stood. A media error on BTR's own source now ends the session once. "Ready" requires that BTR owns the source and the element can play. Startup timings count from one origin, and a later resume no longer rewrites the first one.
-  - **Switching Full to Compat** hands the element back to Bilibili's own source first.
-  - **Downloader.** Startup probe races are counted as probes, not hedges. A request cancelled while it queued gives its slot straight back.
-  - **CDN resolver.** Speed and first-byte time age separately, so a fresh header no longer keeps an old speed alive. A node that answered still counts as tried even when its speed has aged; as first ported, one that answered and then stalled was explored in every segment, and a simulated download with one stalling node was about 10% slower than 0.7.0.
-  - **Compat** probes once per track until a seek, a quality change or 90 s idle. Init and index ranges go as metadata.
-  - **Live.** A prefetch the player waits on becomes urgent, its hedge included.
-  - **Settings.** Storage reads the latest value after another tab's change, and writes go one at a time, each undone if it fails. A write the extension never answers lets the next one start after 3 s, and is left as shown.
-- From an independent review of NOVA 0.7.3 before release:
-  - **A page script could turn NOVA's takeover switch on** without the userscript menu: by installing a second page bridge that adopted the real session (NOVA 0.7.0 has this too), by patching `Set.prototype.has` so the takeover passed as a shadow flag, or by substituting its own key in WebCrypto's promise. The bridge now installs once and keeps its own session and switch in its closure, flags are checked without page-patchable built-ins, and commands are signed with a synchronous HMAC-SHA256 in plain JavaScript.
-  - A provisional replacement that failed before its commit, while the committed session still played, no longer makes BTR give the video back to Bilibili's player.
-
-## [2026.10.7.4-fork] - 2026-10-07 — final integration review candidate
-
-- Separated the active committed MediaSource owner from the pending candidate. A provisional quality/codec/session replacement no longer disposes or forgets the attached committed owner; the previous owner is released only after the new BTR source is attached and committed.
-- Made finite nonnegative playback positions explicit data, including `0`, `0.01`, `0.25`, `0.5`, and `0.99`. The frame-wait threshold no longer doubles as a validity threshold, and `forceNoWait` cannot select a stale prepared position.
-- Delayed startup segment selection until all required video/audio index metadata is loaded. Both tracks now use one canonical target derived from their actual SIDX timelines; activation checks each track only through its own playable end.
-- Declared duration is a provisional hint until SIDX timelines are known. Finite VOD targets use actual common track bounds; live/infinite sources do not receive VOD tail clamping and fail safely when a target is outside required track indexes.
-- Captured final live pause/play, volume, mute, playback rate, and currentTime in the synchronous source commit. Added lifecycle guards and cleanup for stale shield-release callbacks.
-- Added seeded ownership and multi-track timeline model fuzzing, object-URL chain stress, owner/timeline telemetry, sealed candidate promotion tooling, ZIP path validation, machine-readable test summaries, and hermetic release-gate tests.
-- Runtime changes are limited to `src/native-mse-player.js` and `src/page-hook.js`; frozen Media Plane and Region Companion runtime sources are unchanged. This is a review candidate only: no Stable promotion, PM approval, or live-user approval is claimed.
-
-## [2026.10.7.3-fork] - 2026-10-07 — review/red-team candidate
-
-- Fixed the force-no-wait fallback so a final native reset to zero cannot resurrect an older 312/600/900-second handoff target. The synchronous commit freezes the latest live position and the final native paused/playing intent together.
-- Terminal pre-commit aborts now dispose the uncommitted candidate, revoke its object URL, release its MediaSource references, preserve the native element source, and notify page-hook to drop provisional BTR ownership. Recovery uses the existing bounded auto-retake limit; source-change handling leaves the new native source intact.
-- Canonicalized startup position against known duration before track selection and after duration becomes authoritative. Near-tail startup buffering is limited by remaining playable duration, so the normal startup target no longer requires unavailable time beyond the media end.
-- Capped playback-rate-scaled commit drift at 1.25 seconds and frame-target tolerance at 1.5 seconds. Ordinary 1x/2x tolerances are retained.
-- Preserved the accepted brief frozen-frame behavior, 0.7.2 synchronous commit, bounded RVFC wait and shield release, and the existing Region CID metadata-enrichment behavior. Frozen Media Plane modules remain untouched.
-- This candidate awaits Project Manager review and red-team regression; it is not Stable, release-approved, production-approved, or live-verified.
-
-## [2026.10.7.2-fork] - 2026-10-07 — review/live gate candidate
-
-- Closed the remaining final-read-to-source-swap race. Async resume-frame preparation now feeds a bounded retry loop, then a synchronous commit function performs final candidate/request/source checks, reads the live position, freezes the selected start time, optionally captures the shield, and immediately executes `pause()`, `video.src = objectUrl`, and `load()` with no asynchronous boundary between them.
-- All retries share one 225 ms deadline. A meaningful new position at commit time returns `RETRY_REQUIRED`; small natural drift up to the bounded commit tolerance does not retry. Cold start still commits without waiting.
-- Added a conservative RVFC-timeout stable-current-frame shield fallback only when the source and lifecycle remain current, readiness/dimensions are valid, time has stabilized, and the video is not seeking. Unstable state continues without a shield.
-- Preserved existing BTR-side shield release, user seek behavior, and the 0.7.1 Region CID metadata-enrichment logic. Runtime change remains limited to `src/native-mse-player.js`; this candidate awaits project manager review and live-gate decision.
-
-## [2026.10.7.1-fork] - 2026-10-07 — review/live gate candidate
-
-- Replaced early-only resume authority with a late native video snapshot immediately before the source swap. A live position at or beyond 1 second supersedes the constructor snapshot and is frozen into the candidate start time before `video.src` / `video.load()`.
-- Added a 225 ms maximum presented-frame gate for meaningful resume positions. `requestVideoFrameCallback` is preferred and validates the current native source and target position; `readyState` alone cannot confirm presentation when RVFC exists. No wait is added to cold starts.
-- Capture the handoff shield only after a matching native presentation callback, or through the readiness fallback when RVFC is unavailable. A timeout continues takeover without an unconfirmed shield.
-- Added bounded `nativeHandoff` telemetry without source URLs and deterministic production-path regressions for resume timing, callbacks, source changes, timeouts, load reset, shield release, seeking, and Region identity.
-- Preserved the 0.6.1 Region CID enrichment behavior. Only `src/native-mse-player.js` handoff lifecycle changed; the frozen Range/CDN/downloader/transport/buffering/breaker/PAC modules and Region Companion runtime did not change. This candidate is not Stable or live-verified; it awaits project manager review and the live gate.
-- Superseded before live-gate approval: Project Manager review identified an asynchronous boundary between the final native read and the destructive source swap. The 0.7.2 candidate closes that commit gap.
-
-## [2026.10.1.0-fork] - 2026-10-01
-
-- Stable Release 封版；userscript 與 Region Companion executable runtime 沿用已審核的 `2026.9.30.6-fork`，沒有功能性 runtime 變更。
-- 以 `.30.5` source ZIP 和 `.30.6` generated userscript 重建 source provenance；凍結的 Media Plane modules 與 Region Companion executable source 經逐位元比對相同。
-- 加固可重現發行流程：乾淨建置產生 Stable ZIP、Companion ZIP、userscript、release report、documentation-only production diff 與 SHA-256 清單；封裝回歸在兩份獨立 source copy 驗證所有輸出完全相同。
-- `2026.9.30.61-fork` Warm Handoff 仍為實驗候選，已暫停；未合併、未納入 Stable Release、未發布。
-
-## [2026.9.30.5-fork] - 2026-09-30
-
-- Region Page-Plane Parity：在 Region Companion PAC 的 HTTPS host allowlist 中加入 `www.bilibili.com`，並保留 `api.bilibili.com`；兩種 Region mode 都適用。Chrome PAC 看不到 HTTPS path，因此兩個 host 的整體 HTTPS 流量會走所選 external Region proxy。
-- 未擴大到 wildcard、其他 Bilibili host 或 media CDN；其餘 host（包括 `*.bilivideo.com`）仍為 DIRECT。設定面板、README、Region/architecture/review 報告披露新 scope。
-- 先新增 sanitized HTTPS PAC regression assertion，確認舊實作對 `www.bilibili.com` 回傳 `DIRECT`，再修改 PAC。Region Companion 版本同步至 `2026.9.30.5`。
-- 更新 fork 版本至 `2026.9.30.5-fork`；未修改 frozen playback/CDN/scheduler/breaker/PieceBuffer modules。
-
-## [2026.9.30.4-fork] - 2026-09-30
-
-- 新增 Region-aware current-content resolver：辨識 `/video/BV…`、`/video/av…` 與 Bangumi `ep` / `ss` identity；只沿用 source 已使用的 UGC `x/web-interface/view` 與 `x/player/playurl` endpoint。PGC URL 可辨識，但沒有已驗證的獨立 PGC PlayURL 路徑時明確顯示 unsupported，不偽造解鎖結果。
-- Region enabled 且原生 player 缺席時，新增 generation-bound bootstrap。Playinfo 通過驗證後建立最小 `<video>` mount，交給既有 Full MSE factory；無原生核心時不啟動 Compat。Mode/identity/CID 改變會取消舊請求，stale 結果不得建立播放 mount。
-- Region UI / diagnostics 拆分 Companion availability、proxy ownership/health 與目前內容解鎖狀態。Geo block、removed、login、entitlement、network、API 與 bootstrap failures 分類，不污染 CDN route 或 player breaker。
-- 新增 `dev/region-bootstrap-test.js`，覆蓋身份解析、既有 UGC endpoint、Region off/native path、missing-player Full bootstrap、stale response、mode change cancellation、SPA navigation、PGC unsupported 與錯誤分類。
-- 版本升為 `2026.9.30.4-fork`；release 產生新的 `.30.4` userscript、Companion ZIP、main ZIP 與 `-region-review.zip`，不覆蓋 `.30.3` artifacts。
-
-## [2026.9.30.3-fork] - 2026-09-30
-
-- 修正 Region PAC 路由範圍：新增 Chromium sanitized HTTPS PAC input regression test（舊 path allowlist 對 `https://api.bilibili.com/` 實際回傳 `DIRECT`），改採明確揭露的 `api.bilibili.com` HTTPS host-level proxy scope；設定面板揭露範圍與外部服務可見的連線 metadata。其他 Bilibili host 與媒體 CDN 不代理。
-- 新增 `npm run release` 可重現封裝：從目前 source tree 生成版本化 userscript、Companion ZIP、main release ZIP、`ARTIFACT_SHA256.txt` 與新的 `-review-r2.zip`，不依賴既有 ZIP；`npm run test:release` 在乾淨 temporary source copy 驗證封裝內容、版本與 hash。
-- 移除指向 upstream issue tracker 的 userscript `@supportURL`；保留 upstream source/homepage attribution。舊 `.30.2` artifacts 不覆蓋，也不混入新的 reviewer ZIP。
-
-## [2026.9.30.2-fork] - 2026-09-29
-
-### 新增
-
-- 在 BTR 與獨立 Region Companion 之間加入最小狀態橋接，只交換 region mode、availability、health 與 proxy ownership；Region 控制面與 CDN/Range data plane 分開。Region mode 變更會取消舊控制請求、推進 generation，並保留播放位置與 pause/volume/mute/rate 意圖。
-- Full / Compat 共用的診斷新增 route ECT、TTFB、吞吐、failure/resume/hedge/concurrency 與記憶體狀態。Compat 不虛報 MSE/SourceBuffer 或 held-segment 指標。
-- 加入 PieceBuffer 單次配置與直接寫入、連續 prefix resume、hedge loser 清理，以及 active assembly / resume prefix / hedge / out-of-order / held segment bytes 診斷。
-- 加入 Full → Compat 僅限 MSE/browser integration 架構失敗的降級政策，及按 video + transport + region 隔離的 CLOSED / OPEN / HALF_OPEN circuit breaker。
-
-### 變更
-
-- Smart CDN 完全移除台灣 cold-start host 排序；首次選路先尊重 PlayURL base/backup，再以有界、確定性探索尋找可信 route。持續以本 session 測量覆蓋 prior。
-- Region Companion 對 Chrome proxy API 執行 ownership 驗證，只釋放可精確識別的自有 PAC；proxy conflict 不搶權，也不影響 CDN health 或 player breaker。Extension host permission 僅保留 Bilibili page bridge origin；因 Chrome 隱去 HTTPS path，PAC scope 明確為 `api.bilibili.com` 整個 HTTPS host。
-- build pipeline 的 fork version source of truth 設為 `2026.9.30.2-fork`。Userscript 移除 upstream `@updateURL` / `@downloadURL`，保留 MrTangLuyao、MIT、upstream source 和 fork notice；Region Companion 使用純數字 manifest version `2026.9.30.2`。
-- 保留 `.29.3` candidate 已有的 route cache、ECT、META race、HOL rescue、demand-ratio controller、buffer/memory bounds、original URL rescue 與 Range mismatch taxonomy。
-
-### 驗證限制
-
-- 確定性 Node regression suite 通過。Playwright browser smoke tests 因此環境沒有 Chromium executable 未能執行；Chrome extension runtime 與真實 Bilibili 多次播放 benchmark 仍待驗證。本版不宣稱真實播放已證實更不卡。
-
-## [2026.9.29.3] - 2026-09-29
-
-### 新增
-
-- 新增 Smart CDN 自动推荐：以本次连接和短期页面缓存的真实测量优先，按 TTFB、吞吐、零字节失败和中途停传估算完成时间，动态安排主线路。Stability fork 移除台湾 host 冷启动优先级，完全冷启动先试 PlayURL 原始地址，再以确定性、有界探索轮换可信节点。加入 3 分钟、最多 32 个 host 的页面级临时性能缓存，不保存签名地址、query、cookie 或 IP。
-- SIDX/init 等 META 请求采用独立的快速 timeout，并以 0/120/280/620 毫秒错峰竞速最多四个候选；复制诊断 JSON 会记录赢家、起播阶段、buffer、rebuffer、host、hedge 和 HOL rescue 指标，并移除完整 URL 与常见密钥字段。
-- progressive append 加入 HOL 缺口 rescue 和 7 MiB 调度水位；后续 piece 在开始前预留内存，避免缺失首块时无界累积。自动线程控制加入吞吐/媒体需求比；音频和视频按两条轨道当前 buffer 动态调整优先级。
-- 加入原始 PlayURL base/backup 的一次 bounded last-chance Range rescue；track header cache 改为有上限的 LRU；按码率限制 MSE buffer ahead，并把 prune 限制为批次操作。
-
-### 变更
-
-- 推荐默认 CDN 模式改为 Smart。保留大陆、海外、自定义、全接管、兼容模式、手动 64/128 线程和原有 native fallback。
-- 真实高风险 startup / recovery 使用较大的 buffer 目标，但按估算媒体字节率和 112 MiB soft budget 限制向前缓冲。Smart 模式不预连尚未测量的 CDN。
-- 同一视频短时间内连续两次 fatal takeover 后打开 2 分钟 circuit breaker，恢复 Bilibili native 播放，停止自动重新 full takeover。
+## [2026.12.9.1] - 2026-12-09
 
 ### 修复
 
-- 206 Range mismatch 以地址/host pair 正确性失败记录；不会把这类地址错误写入 host 级缓存。hedge loser 的 AbortError 不会降低 host 健康分数。
+- 全接管平滑切换清晰度，保留音轨和播放进度。手动和自动切换均默认启用，可在高级设置关闭。
+
+## [2026.12.1.1] - 2026-12-01
+
+### 新增
+
+- 兼容模式（以及桌面版）把下载过的音视频留在内存里，每个视频最多 256 MB。往回拖进度条到没缓冲的位置时，B 站播放器会清空整个缓冲、把这些数据再要一遍，现在直接从内存给，不再重新下载，恢复播放也快了。（@eric1932，#76）
+- 直播回放剪辑页（live.bilibili.com/web-cut）的播放和下载也会加速：并行预取回放分片，跟随“直播加速”开关（@SouthHorizons76，#74）。
+
+### 变更
+
+- 兼容模式（以及桌面版）加速时不再让 B 站播放器从其他观众那里取分片（NC 和 P2P），和全接管一样所有分片都由 BTR 下载。这些分片原本不经过 BTR、不会被加速；在海外，这类连接大多要等好几秒才失败。BTR 关掉或换视频时恢复 B 站自己的设置。（@eric1932，#77）
+
+### 修复
+
+- 修复 macOS / iPad Safari 使用 Userscripts（及无 `unsafeWindow` 的内容脚本环境）时脚本未注入到页面主世界的问题：兼容模式不再失效回退到全接管、清晰度菜单和原生内核接管恢复正常，直播加速可正常接管网页播放器和同源内嵌播放器分片，设置和运行状态在父页面与内嵌播放器间实时同步（@PuanWang，#73、#75）。
+- 直播加速不再把已结束的录播播放列表当成直播窗口去预取（#74）。
+
+## [2026.11.15.1] - 2026-11-15
+
+### 新增
+
+- 高级设置加了“音频加速”开关，关掉后只加速视频。
+- 高级设置可以设自动清晰度的最高档。
+- 播放器右键菜单加了“BTR 统计信息”：独立的统计面板，用图显示下载速度、缓冲、线程和节点。设置面板的运行状态也能打开它。
+
+### 变更
+
+- 设置面板统一了样式，每项的说明收进名称旁的问号里。
+- 不再改写 B 站自带的“视频统计信息”。
+
+## [2026.11.13.1] - 2026-11-13
+
+### 修复
+
+- 全接管下，自动清晰度按下载速度选择，不再停在开播时的清晰度（@lilyputina-hue，#69）。
+- 全接管下，网速不够时自动降低清晰度，恢复后升回。
+- 全接管下，手动选过清晰度再切回自动，清晰度不再变低。
+- 兼容模式下，其他脚本换过播放地址的视频也会加速（@zhyzhgg，#71）。
+
+### 变更
+
+- 自动清晰度会记住网速，下个视频一加载就选好。
+- 自动清晰度按实际码率判断，降过的档位不会马上再试。
+- 设置面板写明全接管几乎不兼容第三方插件。
+- Safari 提示只在 Safari 上显示。
+
+## [2026.11.10.1] - 2026-11-10
+
+### 修复
+
+- 自动清晰度下，实际播放的清晰度和菜单显示的一致（@lilyputina-hue，#69）。
+- 已登录且账号只能用国际版时，阻止使用国际版不再失效（@CupbirdPresents，#68）。
+
+### 变更
+
+- 更新了更实用的诊断系统。
+- 删除了如今没有用处的显示 Debug 消息功能。
+
+## [2026.11.9.1] - 2026-11-09
+
+### 修复
+
+- 全接管下，部分视频打开后停在 0 秒，点播放没反应（@Davinci-D7，#65）。
+- 全接管下，切走标签页再回来，声音会停顿约 2 秒（@Yanlyn，#66）。
+- 全接管下，切换清晰度后再切回原来的清晰度（比如杜比视界 → 4K → 杜比视界）会提示“切换失败”（@Jeremy233，#67）。
+
+### 变更
+
+- Debug 只留一个开关；不用先开 Debug，随时可以复制诊断信息。
+
+## [2026.11.3.1] - 2026-11-03
+
+### 新增
+
+- 新增悬浮球引导页，第一次使用时指出设置入口。
+- 设置面板“功能”页新增“恢复默认设置”。
+
+### 修复
+
+- 全接管下，断网后交回 B 站、B 站也恢复失败时，自动重新接管会从头播放（@KeWu5678，#62）。现在保留断网前的位置；B 站已经恢复播放时，使用它当前的进度。
+
+## [2026.10.30.1] - 2026-10-30
+
+### 修复
+
+- 全接管下，开播还在加载时按的暂停不算数，加载完视频会自己播起来（@hu-ximing，#61）。现在保持暂停，按播放键才继续。
+
+## [2026.10.29.2] - 2026-10-29
+
+### 变更
+
+- UI 细节调整。
+
+### 修复
+
+- 全接管下视频卡着等数据，或者浏览器不让自动播放时，播放键仍显示在播放，弹幕也在静止的画面上继续跑。现在会显示为暂停，数据到了会自动继续。
+
+## [2026.10.29.1] - 2026-10-29
+
+### 修复
+
+- 全接管下，视频加载时调的倍速、音量和静音，开播的一刻会被改回加载前的值；和 Bilibili Evolved 的“记忆倍速”一起用时，记住的倍速有时不生效（#60）。现在加载期间的改动都保留。
+- 兼容模式（含番剧页）下，每一段视频都按“刚开播”的方式下载，多花时间也多耗流量。现在只有开播、拖动和重试时这样，后续分段正常下载。
+- 读不到视频的播放清单时，重新请求的间隔会逐次加长，最长一分钟。
+- 全接管下往回拖进度条后，缓冲区里本来还有的那段会被重新下载。现在直接跳过。
+- 视频地址被其他脚本改成 av 号时（Bilibili Evolved、bilibili-cleaner），BTR 会认不出视频，重新接管、丢失播放位置。现在 av 号和 BV 号都认，Evolved 的下载面板也不会再切换正在播放的清晰度。
+
+## [2026.10.28.1] - 2026-10-28
+
+### 修复
+
+- 画面解码跟不上时（比如性能较低的设备播放 AV1），全接管不再反复暂停又继续播放，加重卡顿（#58）。
+- 全接管下播放时拖到视频最后几秒，有时会一直停着等数据，不再继续播放。
+- 用 Tampermonkey 等脚本管理器时，B 站页面里的小窗口（评论区、消息等）不再在控制台误报“BTR: 无法在页面里启动线程撕裂者”。
+
+## [2026.10.26.1] - 2026-10-26
+
+### 新增
+
+- 设置里新增“阻止使用国际版”，默认关闭。B 站给海外用户换上了国际版网页：地址前面带语言（比如 bilibili.com/zh-Hans），首页没有分区栏。打开后会把 B 站重定向到国内版网页。
+- 高级设置里可以调“全接管预缓冲时长”：30、45、90、180 秒，默认 45 秒。
+- “开启二级缓冲（实验性）”，默认关闭：浏览器的视频缓冲区装不下时，提前下载的部分先存在内存里（最多 512 MB），4K、8K 也能多缓冲，往前拖到已经下载的位置不用重新下载。
+
+### 修复
+
+- B 站国际版的地址前面带语言（比如 /zh-Hans/bangumi/play/…、/zh-Hans/list/watchlater），番剧、电影等剧集，以及稍后再看和收藏夹里播放的视频，之前不会被接管，现在照常加速。
+
+## [2026.10.25.1] - 2026-10-25
+
+### 新增
+
+- BTR Canary 测试版：跟着开发中的最新代码自动更新的另一个脚本，README“开发与构建”里有黄色的“点击测试 BTR Canary”按钮。它在脚本管理器里叫“Bilibili 线程撕裂者 Canary”，和正式版各自更新、各存一份设置；设置面板的版本号后面有黄色的 Canary 标记。正式版和 Canary 同时开着时，只有先启动的那个在运行，设置面板会提醒你关掉一个。
+- GitHub Actions：离线测试分组同时跑；推送到 main 时再用真实 B 站视频测起播、拖动、播到结尾和跟随清晰度；全部通过后自动更新 Canary（也可以手动单独生成，或者勾选忽略失败照样生成）；推送版本 tag 时先测一遍再建 GitHub Release。详见 README 的“开发与构建”。
+
+### 变更
+
+- 真实视频测试遇到放不了 HEVC 的浏览器时跳过 HEVC 的两项，不再等到超时失败。
+
+### 修复
+
+- 全接管下，暂停后拖到还没缓冲的位置，在加载时按了播放，再拖一次进度条，视频会一直停着，要再按一次播放；反过来，播放时拖动后在加载时按了暂停，加载完又会自己播起来。现在加载中按的播放和暂停都算数。
+
+## [2026.10.24.1] - 2026-10-24
+
+### 修复
+
+- 全接管下，暂停在开头一秒内时切换画质、编码或交还 B 站，视频会自己开始播放；起播还没完成时切换画质或编码，会从 0 开始。现在保持暂停和原来的进度。（@jingyi666888，#57）
+- 全接管刚开始、页面控件还在加载时，先把前向缓冲限制在 10 秒左右，控件出来后恢复，减少和页面加载抢带宽，缓解 #28。（@jingyi666888，#55）
+
+## [2026.10.23.1] - 2026-10-23
+
+### 修复
+
+- 全接管下，B 站播放器自己换视频源后，暂停的视频会自己从头开始播放（#54）。现在换源后保持原来的进度和播放状态。
+- 全接管下，同一个视频重新接管时（比如点“重新接管”或调用 `restart()`）会从头播放（#51）。现在从原来的位置接着播，暂停的保持暂停。
+- 视频播放时在设置里从全接管切到兼容模式，视频会黑屏、进度变成 0，要刷新页面才能恢复。兼容模式是给 B 站自己的播放器加速，可切换时 BTR 停掉自己的播放器后，没有把视频交还给 B 站，B 站的播放器没有东西可播。现在先把视频交还给 B 站，再由兼容模式接着加速：位置不变，原来在播就接着播，原来暂停就保持暂停。从兼容模式切回全接管本来就没有问题。真实页面验证（Chromium 152，未登录 360P）：修复前切到兼容模式后 20 秒里一直黑屏、进度为 0；修复后 1 秒左右从原来的位置接着播，兼容模式正常加速，没有下载失败；暂停时切换，仍停在原来的位置。
+- 交还视频给 B 站时（关掉加速、出错后改回 B 站原来的连接、切到兼容模式），同一个页面里从第二次起要黑屏 11 到 14 秒。以前 BTR 是把 B 站原来的视频源塞回去，这个源已经用不了，B 站播放器报错后才自己重新加载；它的重试第一次马上进行，之后每次等 11 秒以上，而且按它的代码，重试满 4 次就放弃、显示播放失败。现在请 B 站播放器用它自己的换源功能从原来的位置重新加载，不经过报错和重试。另外，原来暂停的视频交还后会自己播起来，现在保持暂停。B 站播放器的换源功能用不了时（比如 B 站改了接口），还是用原来的办法。真实页面验证（Chromium 152，未登录 360P）：同一个页面里连续交还 6 次（关掉加速 4 次、切到兼容模式 2 次，其中 2 次是暂停状态），每次 0.8 到 2.2 秒接着播，位置不变，暂停的仍然暂停，没有出错，也没有出现 B 站的错误面板；以前的办法第一次 0.3 到 5.5 秒，第二次起 11 到 14 秒。
+
+## [2026.10.19.2] - 2026-10-19
+
+### 修复
+
+- 全接管时，B 站播放器有时弹出“网络状况异常，请刷新后重试，错误码：6006”，接着重新加载视频；切到后台放久了（比如切出去玩游戏）再回来更常见（#49）。原因是 BTR 在下载视频的同时，B 站自己的播放内核每次拖动、播放也会去它自己的节点把同样的数据再下一遍：4K 一段好几 MB，它只给 10 秒，下不完或者校验不过就报 6006 并重新加载视频。以前 BTR 每秒让它停一次，可每次拖动、播放它都会在停下之前先发出请求；标签页在后台时，这个“每秒一次”还会被浏览器放慢到大约每分钟一次。现在全接管期间，BTR 让 B 站内核以为缓冲已经满了，它就不再发起任何下载，不会重复下载、抢带宽，也不会因此报错；BTR 停止接管时，B 站内核恢复原样，自己接着下载。真实页面验证（Chrome，4K60 AV1）：拖动 5 次，B 站内核一个下载请求都没有发出，没有再重新加载视频；关掉加速后 B 站自己接着下载播放，再打开又由 BTR 接回来。另外，B 站重新加载视频、BTR 重新接管的那一下，也不会再露出它的错误面板。诊断信息里多了 B 站内核的状态。
+
+## [2026.10.19.1] - 2026-10-19
+
+### 修复
+
+- 全接管下网速跟不上时，画面会停住、声音却还在往前播，最多差出 3 秒左右（#45 里的一种情况）。Chrome 在画面数据用完、声音还有的时候，会让声音先走一阵才停下来等。以前 BTR 只在开播后的 20 秒里防着这种情况，现在整个播放过程都防：前方缓冲快用完时先暂停，等画面和声音都备好再一起继续。#45 里“刷新才恢复”的不同步还在排查。（@jingyi666888，#48）
+
+### 变更
+
+- 诊断信息多了实际的接管方式、视频尺寸、播放速度、总帧数和掉帧数；打开 Debug 时还会记下最近一帧画面的时间，方便对照“画面停在一处、进度已经走到另一处”的情况。（@jingyi666888，#48）
+- 设置面板：标题下面用小字显示当前版本号；全接管和兼容模式的说明改短了，遇到任何问题都可以先试兼容模式。
+
+## [2026.10.17.1] - 2026-10-17
+
+### 修复
+
+- 部分视频在全接管下加载不出来、诊断信息里是“Range 校验失败：HTTP 403”的问题。B 站有时把视频交给 P2P 或边缘缓存节点（mcdn、mountaintoys），这类地址只能在这些节点上用，以前 BTR 把它搬到普通节点上，全部被拒绝。现在只拿普通地址去换节点；某条音轨或画面只有这类地址时，就直接用它们下载。（@BB-GOAT，#47）
+
+### 变更
+
+- 大陆节点加上 upos-sz-mirrorcoso1.bilivideo.com，和其他节点一起测速，哪个快用哪个。（@CloudEagle99，#44）
+- 设置面板：CDN 模式、线程数、剧集和直播加速、提示开关收进「高级设置」，默认折叠，展开后这个页面里会一直保持展开；从播放器齿轮菜单选「自定义」时自动展开。
+- 设置面板：能按的地方都加了涟漪效果；带开关的那一行整行都可以点。
+
+## [2026.10.8.1] - 2026-10-08
+
+### 新增
+
+- 剧集加速：番剧、电影、纪录片、晚会等剧集页面也能加速了，以前 BTR 在这些页面上不工作（#43）。剧集只用兼容模式，有版权保护或只能试看的剧集不加速。默认打开。（@willbe03，#32）
+
+### 变更
+
+- 直播加速改为默认关闭，已经在用的不受影响。
+- 设置面板：剧集加速和直播加速单独放一块；标题左边换成 BTR 的图标。
+
+## [2026.10.7.2] - 2026-10-07
+
+### 新增
+
+- 设置面板有浅色和深色两种主题了。标题右边、GitHub 图标旁边有个按钮：太阳是浅色，月亮是深色，右下角带小 A 的是自动（跟着系统走，默认就是这个）。点一下换一种。（@Cohenjikan，#40）
+
+### 变更
+
+- 换脚本管理器（比如从 Tampermonkey 换到暴力猴）时，不再把原来的设置带过去，新的管理器从默认设置开始；原来那个管理器里的设置还在，换回去就能用。从 2026.9.27.1 以前的版本直接升级上来的，设置也会回到默认。（@Cohenjikan，#38）
+- BTR 的悬浮按钮、设置面板和各种提示里的文字不会再被误选中。输入框和错误日志照常可以选中复制。
+- 开发：GitHub 上加了自动测试，每次推送和每个 PR 都会在 Linux 上构建并跑一遍完整的离线测试；浏览器测试默认用 Playwright 自带的 Chromium，Windows、Linux、macOS 都能跑；合并了重复的错误提示测试。（@Cohenjikan，#39、#41、#42）
+
+## [2026.10.7.1] - 2026-10-07
+
+### 变更
+
+- 自动线程数最高加到 64（以前 32），32 不够时会继续往上加。
+- 设置面板：打开自动线程数时，线程加载数右边显示“自动”；“自动线程数”后面加上“（推荐）”。
+
+## [2026.10.4.1] - 2026-10-04
+
+### 修复
+
+- 互动视频在全接管模式下只会重复播放第一段（issue #34）：选了分支以后，B 站的播放器换成下一段，BTR 却还拿着第一段的下载地址重新接管。现在 BTR 跟着播放器认当前是哪一段，用播放器提前取好的那一段的地址接管；没取过的就按那一段自己去要。回到开头也正常。
 
 ## [2026.9.29.2] - 2026-09-29
 

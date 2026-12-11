@@ -1,5 +1,5 @@
-// This small stand-in keeps the parts of the chrome.* API that bridge.js uses: storage,
-// and runtime.lastError for its callbacks.
+// This small stand-in keeps the part of the chrome.* API that bridge.js uses: storage. Its
+// callbacks also get runtime.lastError, as in the extension, though bridge.js does not read it.
 //
 // The settings live in the script manager's storage, which every bilibili subdomain shares.
 // Only the manager's side of the script (loader.js) can reach it, so this page code asks it
@@ -8,10 +8,9 @@
 // subdomain. Changes made in another tab arrive from the manager, or, where the manager does
 // not report them, are read again when this tab comes back into view.
 //
-// What the manager holds is also copied to this site's localStorage. Each manager keeps its
-// own storage, so a viewer who moves to another one (say from Tampermonkey to
-// Violentmonkey) would otherwise start over: the new one takes the settings over from that
-// copy the first time it runs.
+// What the manager holds is also copied to this site's localStorage for fallback when the
+// manager is unavailable. Each manager keeps its own settings; an empty manager never
+// imports this copy.
 const chrome = (() => {
   const PREFIX = "BTR_Userscript.";
   const AREAS = ["sync", "local"];
@@ -84,7 +83,6 @@ const chrome = (() => {
 
   const cache = {};
   const loads = {};
-  const writes = {};
   let backend = mark ? managerBackend : localBackend;
   const keepCopy = (area, value) => {
     if (backend !== managerBackend) return;
@@ -95,16 +93,14 @@ const chrome = (() => {
     loads[area] ||= (backend === managerBackend
       ? Promise.race([backend.load(area), new Promise((_resolve, reject) => setTimeout(() => reject(new Error("no answer")), 3000))])
         .catch(() => { backend = localBackend; return backend.load(area); })
-      : backend.load(area)).then((value) => { cache[area] = value; keepCopy(area, value); });
-    // The promise is an initialization barrier, not a permanently cached snapshot.
-    // Cross-tab notifications and completed writes replace cache[area].
-    return loads[area].then(() => cache[area]);
+      : backend.load(area)).then((value) => { cache[area] = value; keepCopy(area, value); return value; });
+    return loads[area];
   };
   // What the storage now holds after a change, from this tab or from another one.
-  const settle = (area, value) => {
+  const settle = (area, value, mirror = true) => {
     const before = cache[area] || {};
     cache[area] = value;
-    keepCopy(area, value);
+    if (mirror) keepCopy(area, value);
     notify(diff(before, value), area);
   };
 
@@ -122,41 +118,15 @@ const chrome = (() => {
   };
   // The change shows at once in this tab; the storage's own answer, which may also carry
   // another tab's change, settles it.
-  const change = (area, op, value) => {
-    // Serialize mutations per area so an older backend acknowledgement cannot
-    // roll back a newer optimistic write in this tab.
-    const operation = (writes[area] || Promise.resolve()).catch(() => {}).then(() => load(area)).then(async () => {
-      const before = cache[area] || {};
-      const next = { ...before };
-      if (op === "set") Object.assign(next, value);
-      else for (const key of value) delete next[key];
-      settle(area, next);
-      // A manager that stops answering (updated or disabled while the tab is open) must not hold
-      // every later write in this area for ever. After 3 s the write is left as shown and the
-      // next one may start; the outcome is unknown, so nothing is rolled back. A late answer
-      // still settles the area, unless a newer state has been seen meanwhile.
-      const answer = backend.change(area, op, value);
-      let timer = 0;
-      const unanswered = {};
-      const outcome = await Promise.race([
-        answer.then((result) => ({ result }), (error) => ({ error })),
-        new Promise((resolve) => { timer = setTimeout(() => resolve(unanswered), 3000); })
-      ]);
-      clearTimeout(timer);
-      if (outcome === unanswered) {
-        answer.then((result) => { if (cache[area] === next) settle(area, result); }, () => {});
-        throw new Error("no answer");
-      }
-      if ("error" in outcome) {
-        // Preserve any independently observed newer state while the write was pending.
-        if (cache[area] === next) settle(area, before);
-        throw outcome.error;
-      }
-      settle(area, outcome.result);
-    });
-    writes[area] = operation;
-    return operation;
-  };
+  const change = (area, op, value) => load(area).then((stored) => {
+    const next = { ...stored };
+    if (op === "set") Object.assign(next, value);
+    else for (const key of value) delete next[key];
+    // Other same-origin frames learn of the write from the localStorage mirror; publish it
+    // only after the manager write completes so they read the new value.
+    settle(area, next, false);
+    return backend.change(area, op, value).then((result) => settle(area, result));
+  });
   const storageArea = (area) => ({
     get(keys, callback) {
       return finish(load(area).then((stored) => {
@@ -174,11 +144,15 @@ const chrome = (() => {
     }
   });
 
-  // Another tab changed something.
+  // Another tab or same-origin frame changed something.
   addEventListener("storage", (event) => {
-    if (backend !== localBackend || !event.key?.startsWith(PREFIX)) return;
+    if (!event.key?.startsWith(PREFIX)) return;
     const area = event.key.slice(PREFIX.length);
-    if (AREAS.includes(area) && cache[area]) settle(area, parse(event.newValue));
+    if (!AREAS.includes(area) || !cache[area]) return;
+    if (backend === localBackend) settle(area, parse(event.newValue));
+    // Managers without GM_addValueChangeListener (e.g. Userscripts): a visible same-origin
+    // player iframe may never receive a focus event after settings change in the parent page.
+    else if (!mark.split(" ").includes("live")) backend.load(area).then((value) => settle(area, value, false), () => {});
   });
   document.addEventListener("btr-userscript-storage-change", (event) => {
     let message = null;

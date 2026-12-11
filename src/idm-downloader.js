@@ -6,6 +6,8 @@
 
   const PIECE_ROUNDS = 3;
   const PIECE_RETRY_WINDOW_MS = 25000;
+  // The pause before a piece's next round of addresses: half a second, doubling, at most two.
+  const roundPause = (round) => Math.min(2000, 500 * (2 ** (round - 1)));
   // Below this a resumed request saves less than its own round trip costs.
   const RESUME_MIN_BYTES = 32 * 1024;
   // Hedging a piece with a playback deadline (see hedgeDue): a first copy projected to finish
@@ -24,39 +26,10 @@
   // A shorter transfer is mostly round trip. The tail of a resumed piece can be a few KiB,
   // and counting it would mark down the very node that came to the rescue.
   const SPEED_SAMPLE_MIN_BYTES = 48 * 1024;
-  const META_FIRST_BYTE_TIMEOUT_MS = 2200;
-  const META_STALL_TIMEOUT_MS = 1800;
-  const META_ATTEMPT_TIMEOUT_MS = 5000;
-  const STARTUP_RACE_DELAYS_MS = Object.freeze([0, 120, 280, 620]);
-  const MAX_STARTUP_RACE_CANDIDATES = 4;
-  const OUT_OF_ORDER_BUFFER_LIMIT_BYTES = 8 * 1024 * 1024;
-  const OUT_OF_ORDER_BUFFER_HIGH_WATERMARK_BYTES = 7 * 1024 * 1024;
-  const OUT_OF_ORDER_BUFFER_SCHEDULE_LIMIT_BYTES = Math.min(OUT_OF_ORDER_BUFFER_LIMIT_BYTES, OUT_OF_ORDER_BUFFER_HIGH_WATERMARK_BYTES);
-  const OUT_OF_ORDER_RESCUE_THRESHOLD_BYTES = 2 * 1024 * 1024;
-  const OUT_OF_ORDER_RESCUE_PIECES = 2;
-  const MAX_HOL_RESCUES_PER_RANGE = 1;
-  const MAX_EARLY_HEDGE_BUDGET_PER_RANGE = 6;
-  const HEDGE_BUFFER_SAFE_SECONDS = 20;
-  const HEDGE_BUFFER_HEALTHY_SECONDS = 10;
-  const HEDGE_BUFFER_LOW_SECONDS = 6;
-  const HEDGE_STARTUP_DELAY_SCALE = 0.75;
-  const HEDGE_UNKNOWN_BUFFER_SECONDS = 15;
 
   function abortError(reason) {
     if (reason instanceof Error || reason instanceof DOMException) return reason;
     return new DOMException("播放器任务已取消", "AbortError");
-  }
-
-  // Init and SIDX requests are tiny, so a multi-second first-byte wait cannot be
-  // recovered by useful transfer throughput. Media pieces keep their existing timeouts.
-  function requestTimeouts(settings, kind) {
-    if (kind !== "meta") return settings;
-    return {
-      ...settings,
-      firstByteTimeoutMs: META_FIRST_BYTE_TIMEOUT_MS,
-      stallTimeoutMs: META_STALL_TIMEOUT_MS,
-      attemptTimeoutMs: META_ATTEMPT_TIMEOUT_MS
-    };
   }
 
   class Semaphore {
@@ -145,13 +118,12 @@
         signal?.addEventListener("abort", entry.cancel, { once: true });
         this.queue.push(entry);
         this.drain();
-        this.onChange?.(this.active, this.limit, this.queue.length);
       });
     }
   }
 
   // 自动线程数. One controller for the whole page: the thread count starts at 8 and climbs a
-  // ladder towards 32 on every sign that the download is not keeping up with playback
+  // ladder towards 64 on every sign that the download is not keeping up with playback
   // (the player stalls; a low buffer stops growing while bytes keep arriving; a
   // connection waits too long for its first byte while every slot is busy). Every step up
   // is a trial: ten seconds later the bytes per second must have grown, otherwise the
@@ -165,7 +137,11 @@
   // ahead, the count steps back down to the level the page had before. A sign of not keeping
   // up meanwhile climbs as usual and ends the start there; so does half a minute without
   // catching up. From then on the rules above carry on.
-  const AUTO_LADDER = Object.freeze([8, 12, 16, 24, 32]);
+  //
+  // Stalls, the buffer and new starts come from the player (stall, buffer, newSession); a
+  // caller that reports none of them (the userscript's compatibility mode) gets only the
+  // slow-first-byte climb and the refusals.
+  const AUTO_LADDER = Object.freeze([8, 12, 16, 24, 32, 48, 64]);
   const AUTO_STARTUP_LEVEL = 2;
   const AUTO_STARTUP_COMFORT_SECONDS = 15;
   const AUTO_STARTUP_MAX_MS = 30000;
@@ -178,8 +154,6 @@
   const AUTO_LOW_BUFFER_SECONDS = 6;
   const AUTO_PRESSURE_MS = 1000;
   const AUTO_ACTIVITY_MS = 1500;
-  const AUTO_DEMAND_BUFFER_SECONDS = 12;
-  const AUTO_DEMAND_RATIO_FLOOR = 1.35;
 
   function createAutoConcurrency({ now = () => performance.now() } = {}) {
     const listeners = new Set();
@@ -190,7 +164,7 @@
       buckets: [], lastActivityAt: -Infinity,
       // Time the connections spent saturated: intervals of { from, to } within the window.
       saturated: false, saturatedSince: 0, saturatedSpans: [],
-      aheadSamples: [], pressureSince: 0, demandPressureSince: 0, requiredRate: 0, demandRatio: null,
+      aheadSamples: [], pressureSince: 0,
       // The start of a session while it runs above the page's own level: { base, until }.
       startup: null
     };
@@ -236,7 +210,6 @@
       state.steps += 1;
       state.trial = trial || null;
       state.pressureSince = 0;
-      state.demandPressureSince = 0;
       for (const listener of listeners) {
         try { listener({ threads: threads(), previous, reason }); } catch (_error) {}
       }
@@ -324,10 +297,7 @@
       // The buffer ahead of the playhead, a few times a second while playing. A low buffer
       // that has not grown over the last second although bytes keep arriving, for a whole
       // second, means the connections are too few.
-      buffer(ahead, playing, at = now(), requiredRate = 0) {
-        state.requiredRate = Math.max(0, Number(requiredRate) || 0);
-        const delivered = throughput(at);
-        state.demandRatio = state.requiredRate > 0 && delivered > 0 ? delivered / state.requiredRate : null;
+      buffer(ahead, playing, at = now()) {
         state.aheadSamples.push({ at, ahead });
         while (state.aheadSamples.length && at - state.aheadSamples[0].at > AUTO_PRESSURE_MS + AUTO_BUCKET_MS) state.aheadSamples.shift();
         // The start: once well ahead, one step back down per cooldown towards the page's level.
@@ -339,17 +309,6 @@
         }
         const earlier = state.aheadSamples.find((item) => at - item.at >= AUTO_PRESSURE_MS);
         const downloading = at - state.lastActivityAt < AUTO_ACTIVITY_MS;
-        const pressuredByDemand = playing && downloading && ahead < AUTO_DEMAND_BUFFER_SECONDS
-          && state.demandRatio !== null && state.demandRatio < AUTO_DEMAND_RATIO_FLOOR
-          && (state.saturated || saturation(at) >= 0.4);
-        if (pressuredByDemand) {
-          if (!state.demandPressureSince) state.demandPressureSince = at;
-          if (at - state.demandPressureSince >= AUTO_PRESSURE_MS) {
-            state.demandPressureSince = 0;
-            state.pressureSince = 0;
-            return stepUp("吞吐低于媒体码率", false);
-          }
-        } else state.demandPressureSince = 0;
         const pressed = playing && downloading && ahead < AUTO_LOW_BUFFER_SECONDS && earlier && ahead <= earlier.ahead + 0.05;
         if (!pressed) { state.pressureSince = 0; return false; }
         if (!state.pressureSince) { state.pressureSince = at; return false; }
@@ -373,9 +332,6 @@
         const at = now();
         state.aheadSamples.length = 0;
         state.pressureSince = 0;
-        state.demandPressureSince = 0;
-        state.requiredRate = 0;
-        state.demandRatio = null;
         state.trial = null;
         state.buckets.length = 0;
         state.saturatedSpans.length = 0;
@@ -390,7 +346,6 @@
         return {
           threads: threads(), level: state.level, reason: state.reason, steps: state.steps, changedAt: state.changedAt,
           throughputBps: Math.round(throughput(at)), saturation: Math.round(saturation(at) * 100) / 100,
-          requiredRateBps: Math.round(state.requiredRate), throughputDemandRatio: state.demandRatio === null ? null : Math.round(state.demandRatio * 100) / 100,
           buckets: state.buckets.length, activityAgeMs: Math.round(at - state.lastActivityAt),
           resting: [...state.resting.entries()].filter(([, rest]) => rest.until > at).map(([level, rest]) => ({ threads: AUTO_LADDER[level], hard: rest.hard, forMs: Math.round(rest.until - at) })),
           trial: state.trial ? { from: AUTO_LADDER[state.trial.from], level: AUTO_LADDER[state.trial.level], ageMs: Math.round(at - state.trial.at), baselineBps: Math.round(state.trial.baseline), stalled: state.trial.stalled } : null,
@@ -401,7 +356,7 @@
         state.level = 0; state.changedAt = 0; state.reason = "起步"; state.steps = 0; state.trial = null;
         state.resting.clear(); state.buckets.length = 0; state.lastActivityAt = -Infinity;
         state.saturated = false; state.saturatedSince = 0; state.saturatedSpans.length = 0;
-        state.aheadSamples.length = 0; state.pressureSince = 0; state.demandPressureSince = 0; state.requiredRate = 0; state.demandRatio = null; state.startup = null;
+        state.aheadSamples.length = 0; state.pressureSince = 0; state.startup = null;
       }
     });
   }
@@ -415,13 +370,12 @@
     }
   });
 
-  // NOVA's local shadow statistics get one record per network attempt, made inside attempt()
-  // where the attempt is known exactly: which downloader (one per player), which attempt,
-  // which copy. It receives copied scalars and the host only, after the attempt has released
-  // its connection slot, and whatever it does or throws stays out of the download.
-  // Registration is open only while the script that loads this file is still running: NOVA
-  // registers in that same turn, and a page script, which runs later, cannot register at all.
-  // In a build without NOVA nothing registers and the hooks stay unused.
+  // NOVA (experimental build only): one observer may be told about each network attempt,
+  // which copy it was, and how it ended. It receives copied scalars and the host only, after
+  // the attempt has released its connection slot, and whatever it does or throws stays out of
+  // the download. Registration is open only while the script that loads this file is still
+  // running: NOVA registers in that same turn, and a page script, which runs later, cannot
+  // register at all. In a build without NOVA nothing registers and the hooks stay unused.
   let hooksOpen = true;
   Promise.resolve().then(() => { hooksOpen = false; }, () => { hooksOpen = false; });
   let attemptObserver = null;
@@ -431,9 +385,9 @@
     attemptObserver = observer;
     return true;
   }
-  // NOVA's takeover switch (0.7.0, off by default) may reorder the addresses a piece tries
-  // after its first one. Registered once like the observer; it sees hosts only and answers
-  // with an order of indices, or anything else to keep this file's own order.
+  // NOVA's takeover switch (off by default) may reorder the addresses a piece tries after its
+  // first one. Registered once like the observer; it sees hosts only and answers with an
+  // order of indices, or anything else to keep this file's own order.
   let routeAdvisor = null;
   function registerRouteAdvisor(advisor) {
     if (!hooksOpen || routeAdvisor || typeof advisor !== "function") return false;
@@ -448,9 +402,8 @@
     if (!error) return "success";
     if (error.name === "AbortError") return "abort";
     if (error.name === "TimeoutError") return "timeout";
-    if (error.rangeMismatch) return "range-mismatch";
+    if (error.status === 206 || error.status === 200 || error.status === 204) return "range-mismatch";
     if (Number.isInteger(error.status) && error.status >= 300) return "http-refused";
-    if (error.status === 200 || error.status === 204) return "range-mismatch";
     return "network-error";
   }
 
@@ -460,34 +413,8 @@
     let attemptSequence = 0;
     const getSettings = options.getSettings;
     const onTransfer = typeof options.onTransfer === "function" ? options.onTransfer : () => null;
-    const hedgeAssemblies = new Set();
-    const outOfOrderMemoryWindows = new Set();
-    let resumePrefixBytesLive = 0;
-    const diagnostics = {
-      hedgeStarted: 0, hedgeWon: 0, hedgeLost: 0, hedgeBytesWasted: 0, hedgeBytesUseful: 0,
-      probeStarted: 0, probeWon: 0, probeLost: 0, probeCanceled: 0, hedgeCanceled: 0,
-      pieceRetryRounds: 0, partialResumeAttempts: 0, partialResumeBytes: 0,
-      outOfOrderBytes: 0,
-      deadlineRescues: 0, holGapEvents: 0, holGapRescues: 0, holGapSavedMs: 0,
-      lastChanceOriginalAttempts: 0, lastChanceOriginalSuccesses: 0, lastChanceOriginalFailures: 0,
-      startupMetaAttempts: 0, startupMetaFailures: 0, startupMetaWins: 0, startupMetaWinnerHost: "",
-      startupMetaWinnerLatencyMs: 0, startupMetaLoserWastedBytes: 0, lastStartupMetaRace: null
-    };
-    const hedgeHostMetrics = new Map();
-    function hedgeHostMetric(url, field, bytes = 0) {
-      let host = "";
-      try { host = new URL(url).hostname; } catch (_error) { return; }
-      if (!host) return;
-      const metric = hedgeHostMetrics.get(host) || { host, starts: 0, wins: 0, losses: 0, usefulBytes: 0, wastedBytes: 0 };
-      if (field === "start") metric.starts += 1;
-      else if (field === "win") { metric.wins += 1; metric.usefulBytes += Math.max(0, bytes); }
-      else if (field === "loss") { metric.losses += 1; metric.wastedBytes += Math.max(0, bytes); }
-      hedgeHostMetrics.delete(host);
-      hedgeHostMetrics.set(host, metric);
-      while (hedgeHostMetrics.size > 32) hedgeHostMetrics.delete(hedgeHostMetrics.keys().next().value);
-    }
-    // The page replaces its settings object when something changes, so the reference
-    // tells whether the previous normalization is still valid.
+    // getSettings returns a new object whenever something changes (the userscript's page
+    // does), so the reference tells whether the previous normalization is still valid.
     let rawSettings = null;
     let normalizedSettings = null;
     let autoView = null;
@@ -533,17 +460,11 @@
 
     // A second copy starts once a piece takes clearly longer than pieces have been
     // taking, instead of always waiting the full fixed delay.
-  function hedgeDelayMs(settings, startup = false, bufferAhead = Infinity) {
-    const measured = meter.pieceMs
+    function hedgeDelayMs(settings) {
+      return meter.pieceMs
         ? Math.max(250, Math.min(settings.hedgeDelayMs, Math.round(meter.pieceMs * 1.5)))
         : settings.hedgeDelayMs;
-    let scale = startup ? HEDGE_STARTUP_DELAY_SCALE : 1;
-    if (bufferAhead > HEDGE_BUFFER_SAFE_SECONDS) scale = Math.max(scale, 1.5);
-    else if (bufferAhead > HEDGE_BUFFER_HEALTHY_SECONDS) scale = Math.max(scale, 1);
-    else if (bufferAhead > HEDGE_BUFFER_LOW_SECONDS) scale = Math.min(scale, 0.75);
-    else scale = Math.min(scale, 0.5);
-    return Math.max(200, Math.min(settings.hedgeDelayMs * 1.5, Math.round(measured * scale)));
-  }
+    }
 
     // Whether the second copy of a piece with a playback deadline should start now. Checked
     // every 50 ms once the first copy holds a connection (a copy of a request still queued
@@ -553,13 +474,14 @@
     // - No data yet, or nothing new for a whole delay (stopped): copy.
     // - A deadline it meets with time to spare at its speed so far: no copy yet, the bandwidth
     //   goes to pieces needed sooner.
-    // - The copy's node known to be clearly faster: copy.
-    // - Slower than connections usually are: copy.
-    // - On pace: a copy on a node known to be no faster only takes the next piece's connection
-    //   and bandwidth; one on a node not measured yet is tried, as the chance of a faster one.
-    //   A piece that will miss its deadline even so may spend one of the range's rescue slots
-    //   on that node anyway: its measurement can be stale (a node that was slow a minute ago
-    //   may have recovered), and waiting for the request to time out costs far more.
+    // - The copy's node known to be clearly faster (HEDGE_FASTER times): copy.
+    // - Slower than connections usually are, or no usual speed measured yet: copy.
+    // - On pace: a copy on a node not known to be HEDGE_FASTER times faster only takes the
+    //   next piece's connection and bandwidth; one on a node not measured yet is tried, as
+    //   the chance of a faster one. A piece that will miss its deadline even so may spend one
+    //   of the range's rescue slots on that node anyway: its measurement can be stale (a node
+    //   that was slow a minute ago may have recovered), and waiting for the request to time
+    //   out costs far more.
     function hedgeDue(first, delayMs, deadlineAt, copyBps, rescue) {
       const now = performance.now(), ran = now - first.startedAt;
       const got = first.recorder.bytes;
@@ -602,71 +524,36 @@
     }
 
     // Only measured per-request progress can spend this bounded rescue budget. The second
-    // budget is for pieces that will miss their deadline while their copy's node is measured
-    // as no faster: that measurement can be stale, and a bounded number of such copies per
-    // range is far cheaper than waiting for a timeout.
-    function createEarlyHedge(limit, bufferAhead = Infinity, startup = false) {
-      const holListeners = new Set();
-      let holIndex = null;
-      let holRequestedAt = 0;
-      let holRemaining = MAX_HOL_RESCUES_PER_RANGE;
-      const riskBudget = startup ? 1 : bufferAhead < HEDGE_BUFFER_LOW_SECONDS ? 2
-        : bufferAhead < HEDGE_BUFFER_HEALTHY_SECONDS ? 1 : 0;
-      let earlyRemaining = Math.min(MAX_EARLY_HEDGE_BUDGET_PER_RANGE, Math.max(1, limit + riskBudget));
+    // budget is for pieces that will miss their deadline while their copy's node is not
+    // measured as HEDGE_FASTER times faster: that measurement can be stale, and a bounded
+    // number of such copies per range is far cheaper than waiting for a timeout.
+    function createEarlyHedge(limit) {
       return {
-        progressRemaining: earlyRemaining,
+        progressRemaining: Math.max(0, limit),
         claimProgress() {
-          if (earlyRemaining <= 0) return false;
-          earlyRemaining -= 1;
-          this.progressRemaining = earlyRemaining;
+          if (this.progressRemaining <= 0) return false;
+          this.progressRemaining -= 1;
           return true;
         },
         // At least one per range, even where no connection is held back (a single-piece
         // download): one request is much cheaper than waiting out a timeout.
-        staleRemaining: earlyRemaining,
+        staleRemaining: Math.max(1, limit),
         claimStale() {
-          if (earlyRemaining <= 0) return false;
-          earlyRemaining -= 1;
-          this.progressRemaining = earlyRemaining;
-          this.staleRemaining = earlyRemaining;
+          if (this.staleRemaining <= 0) return false;
+          this.staleRemaining -= 1;
           return true;
-        },
-        requestHol(index) {
-          if (holRemaining <= 0) return false;
-          holRemaining -= 1;
-          holIndex = index;
-          holRequestedAt = performance.now();
-          diagnostics.holGapRescues += 1;
-          for (const listener of holListeners) if (listener.index === index) listener.callback();
-          return true;
-        },
-        subscribeHol(index, callback) {
-          const entry = { index, callback };
-          holListeners.add(entry);
-          if (holIndex === index) callback();
-          return () => holListeners.delete(entry);
-        },
-        resolveHol(index, expectedHedgeDelayMs) {
-          if (holIndex !== index || !holRequestedAt) return;
-          diagnostics.holGapSavedMs += Math.max(0, expectedHedgeDelayMs - (performance.now() - holRequestedAt));
-          holIndex = null;
-          holRequestedAt = 0;
         }
       };
     }
 
-    async function readBody(response, controller, transferId, settings, received, expectedLength, report = onTransfer) {
-      const assembly = received.assembly || (received.assembly = new core.PieceBuffer(expectedLength));
-      const offset = Number(received.offset) || 0;
-      if (assembly.expectedLength < offset + expectedLength) throw new RangeError("PieceBuffer 小于 Range 长度");
+    async function readBody(response, controller, transferId, settings, received, report = onTransfer) {
       if (!response.body?.getReader) {
-        const bytes = await response.arrayBuffer();
-        assembly.write(new Uint8Array(bytes), offset + received.bytes);
+        const bytes = new Uint8Array(await response.arrayBuffer());
         received.bytes += bytes.byteLength;
+        received.chunks?.push(bytes);
         if (settings.autoConcurrency) autoConcurrency.activity();
         report({ phase: "progress", id: transferId, bytes: bytes.byteLength });
-        if (received.bytes !== expectedLength) throw new RangeError(`响应长度不符：${received.bytes}/${expectedLength}`);
-        return assembly.finish();
+        return bytes;
       }
       const reader = response.body.getReader();
       // Do not rely on fetch implementations to unblock read() after abort. A
@@ -674,6 +561,8 @@
       const cancelReader = () => { reader.cancel(controller.signal.reason).catch(() => {}); };
       controller.signal.addEventListener("abort", cancelReader, { once: true });
       if (controller.signal.aborted) cancelReader();
+      const chunks = [];
+      let total = 0;
       let stallTimer = null;
       const armStall = () => {
         clearTimeout(stallTimer);
@@ -687,8 +576,12 @@
           if (done) break;
           armStall();
           const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
-          assembly.write(chunk, offset + received.bytes);
+          chunks.push(chunk);
+          total += chunk.byteLength;
           received.bytes += chunk.byteLength;
+          // The recorder keeps what a failed attempt already received, so a retry or a
+          // hedge copy can ask only for the missing tail.
+          received.chunks?.push(chunk);
           if (settings.autoConcurrency) autoConcurrency.activity();
           report({ phase: "progress", id: transferId, bytes: chunk.byteLength });
         }
@@ -697,22 +590,26 @@
         controller.signal.removeEventListener("abort", cancelReader);
         reader.releaseLock?.();
       }
-      if (received.bytes !== expectedLength) throw new RangeError(`响应长度不符：${received.bytes}/${expectedLength}`);
-      return assembly.finish();
+      const bytes = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return bytes;
     }
 
     // begin: called once the request has its connection slot, and returns what to ask for.
     // A copy that waited in the queue resumes from what the first copy has received by then,
     // not from what it had when the copy was queued.
+    // telemetry (NOVA only) says which copy this is: { probe, isHedge, retry, startupMeta, copyIndex }.
     async function attempt(piece, url, signal, kind, resolver, priority = 0, begin = null,
       deadline = null, observeProgress = null, queueClass = QUEUE_CRITICAL, telemetry = null) {
-      const settings = requestTimeouts(config(), kind);
+      const settings = config();
       const deadlineAt = deadline ? deadline() : Infinity;
       const release = await semaphore.acquire(signal, priority, deadlineAt, queueClass,
         queueClass === QUEUE_ORDINARY && Number.isFinite(deadlineAt), deadline);
-      // A slot granted to a request cancelled while it queued goes straight back.
-      if (signal?.aborted) { release(); throw abortError(signal.reason); }
-      let received = null;
+      let received = { bytes: 0, chunks: [] };
       if (begin) {
         try {
           const plan = begin();
@@ -722,7 +619,7 @@
           release();
           throw error;
         }
-      } else received = { bytes: 0, offset: 0, assembly: new core.PieceBuffer(piece.length) };
+      }
       const controller = new AbortController();
       const cancel = () => controller.abort(abortError(signal?.reason));
       if (signal?.aborted) cancel();
@@ -743,13 +640,8 @@
         observeProgress?.({ ...payload, elapsedMs });
         return onTransfer(payload);
       };
-      if (telemetry?.probe) diagnostics.probeStarted += 1;
-      if (telemetry?.isHedge) {
-        diagnostics.hedgeStarted += 1;
-        hedgeHostMetric(url, "start");
-      }
       const transferId = report({ phase: "start", kind, totalBytes: piece.length, url,
-        deadlineAt: Number.isFinite(deadlineAt) ? deadlineAt : null, ...(telemetry || {}) });
+        deadlineAt: Number.isFinite(deadlineAt) ? deadlineAt : null });
       try {
         const response = await nativeFetch(url, {
           method: "GET",
@@ -763,24 +655,21 @@
           signal: controller.signal
         });
         clearTimeout(firstByteTimer);
-        const firstByteMs = Math.max(0, performance.now() - startedAt);
         attemptStatus = Number(response.status) || 0;
-        attemptFirstByteMs = firstByteMs;
-        if (response.status === 206) resolver.firstByte?.(url, firstByteMs);
+        attemptFirstByteMs = Math.max(0, performance.now() - startedAt);
         const contentRange = core.parseContentRange(response.headers.get("content-range"));
         if (response.status !== 206 || !contentRange || contentRange.start !== piece.start || contentRange.end !== piece.end) {
           // The status tells a refused signed address (4xx) apart from a node that is down.
-          const rangeMismatch = response.status === 206;
-          throw Object.assign(new Error(`Range 校验失败：HTTP ${response.status}`), { status: response.status, rangeMismatch });
+          throw Object.assign(new Error(`Range 校验失败：HTTP ${response.status}`), { status: response.status });
         }
-        const bytes = await readBody(response, controller, transferId, settings, received, piece.length, report);
-        if (received.bytes !== piece.length) throw new Error(`子块长度不符：${received.bytes}/${piece.length}`);
+        const bytes = await readBody(response, controller, transferId, settings, received, report);
+        if (bytes.byteLength !== piece.length) throw new Error(`子块长度不符：${bytes.byteLength}/${piece.length}`);
         const elapsedMs = Math.max(1, performance.now() - startedAt);
-        recordMeter(received.bytes, elapsedMs);
+        recordMeter(bytes.byteLength, elapsedMs);
         // The node answered either way; only a large enough transfer says how fast it is.
-        resolver.success(url, received.bytes >= SPEED_SAMPLE_MIN_BYTES ? received.bytes * 1000 / elapsedMs : 0, received.bytes);
+        resolver.success(url, bytes.byteLength >= SPEED_SAMPLE_MIN_BYTES ? bytes.byteLength * 1000 / elapsedMs : 0);
         report({ phase: "done", id: transferId });
-        return { bytes, total: contentRange.total, url, transferId };
+        return { bytes, total: contentRange.total, url };
       } catch (error) {
         attemptError = error || new Error("unknown");
         const canceled = error?.name === "AbortError";
@@ -813,7 +702,7 @@
               generation: attemptGeneration,
               attempt: attemptId,
               kind: kind === "video" || kind === "audio" ? kind : "meta",
-              role: telemetry?.probe ? "probe" : telemetry?.isHedge ? "hedge" : telemetry?.lastChanceOriginal ? "last_chance"
+              role: telemetry?.probe ? "probe" : telemetry?.isHedge ? "hedge"
                 : telemetry?.startupMeta ? "startup_meta" : telemetry?.retry ? "retry" : "primary",
               copyIndex: Number.isInteger(telemetry?.copyIndex) ? telemetry.copyIndex : 0,
               host: attemptHost(url),
@@ -846,14 +735,12 @@
       });
     }
 
-    // The first address stays the node this piece was assigned to by speed, so pieces still
-    // spread over hosts; the advisor may only change which node a hedge copy or a retry goes
-    // to next. Its answer is used only when it is exactly a reordering of what it was given.
+    // NOVA's advisor may reorder the copies after the first: the first address stays the node
+    // this piece was assigned to by speed, so pieces still spread over hosts. Its answer is
+    // copied once and used only when it is exactly a reordering of what it was given.
     function adviseOrder(candidates, kind, pieceBytes) {
       if (!routeAdvisor || candidates.length < 3 || (kind !== "video" && kind !== "audio")) return candidates;
       const rest = candidates.slice(1);
-      // The answer is copied once, inside the try, and only the copy is checked and used: an
-      // answer that throws or changes while it is read keeps this file's order.
       let order = null;
       try {
         const answer = routeAdvisor(Object.freeze({
@@ -882,15 +769,8 @@
       if (typeof resolver.speed === "function") {
         // The copies after the first go to the fastest known nodes, wherever they were
         // listed: a hedge that lands on the slowest node saves nothing.
-        const useEct = typeof resolver.schedulingScore === "function"
-          && (typeof resolver.usesSmartScheduling !== "function" || resolver.usesSmartScheduling());
         const rest = [...rotatedPreferred.slice(1), ...rescue]
-          .sort((left, right) => {
-            if (useEct) {
-              return resolver.schedulingScore(right, piece.length, "media") - resolver.schedulingScore(left, piece.length, "media");
-            }
-            return resolver.speed(right) - resolver.speed(left);
-          });
+          .sort((left, right) => resolver.speed(right) - resolver.speed(left));
         const candidates = rotatedPreferred.length ? [rotatedPreferred[0], ...rest] : rest;
         for (const url of resolver.ordered(piece.index)) {
           if (!candidates.includes(url)) candidates.push(url);
@@ -906,39 +786,19 @@
       for (const url of resolver.ordered(piece.index)) {
         if (!candidates.includes(url)) candidates.push(url);
       }
-      return adviseOrder(candidates, kind, piece.length);
+      return candidates;
     }
 
     async function downloadPiece(piece, resolver, signal, kind, preferredUrls, startupMode = false, priority = 0,
-      deadline = null, earlyHedge = null, lastChanceBudget = null, schedulingContext = null) {
+      deadline = null, earlyHedge = null) {
       const hasDeadline = Boolean(deadline) && Number.isFinite(deadline());
       const deadlineNow = () => (deadline ? deadline() : Infinity);
       const settings = config();
       const allowed = (url) => typeof resolver.allows !== "function" || resolver.allows(url);
       const startup = startupMode === true || startupMode === "probe";
       const probe = startupMode === "probe";
-      const readBufferAhead = () => {
-        try {
-          if (schedulingContext?.bufferAhead == null) return HEDGE_UNKNOWN_BUFFER_SECONDS;
-          const value = typeof schedulingContext?.bufferAhead === "function" ? Number(schedulingContext.bufferAhead()) : Number(schedulingContext?.bufferAhead);
-          return Number.isFinite(value) && value >= 0 ? value : HEDGE_UNKNOWN_BUFFER_SECONDS;
-        } catch (_error) { return Infinity; }
-      };
       const startedAt = performance.now();
       let lastError = null;
-      const attemptedUrls = new Set();
-      const releaseAssembly = (assembly, keep = null) => {
-        if (assembly?.buffer && assembly !== keep) assembly.release();
-        hedgeAssemblies.delete(assembly);
-      };
-      const setPrefix = (next) => {
-        resumePrefixBytesLive = Math.max(0, resumePrefixBytesLive - (prefix?.bytes || 0) + (next?.bytes || 0));
-        prefix = next;
-      };
-      const releasePrefix = () => {
-        releaseAssembly(prefix?.assembly);
-        setPrefix(null);
-      };
 
       // The longest contiguous run of bytes fetched from the front of this piece so far.
       // A retry or a hedge copy asks only for what is still missing and splices the two
@@ -946,29 +806,17 @@
       // of a response whose 206 Content-Range was verified against this piece.
       let prefix = null;
       const keepProgress = (base, recorder) => {
-        const assembly = recorder?.assembly;
-        const bytes = assembly?.validBytes || 0;
-        if (assembly?.buffer && bytes > (prefix?.bytes || 0) && bytes < piece.length) {
-          // The new assembly already contains the older prefix. Drop its wrapper now so a
-          // retry does not retain two full-piece backing stores while only one is useful.
-          releaseAssembly(prefix?.assembly, assembly);
-          setPrefix({ bytes, assembly });
+        const bytes = (base?.bytes || 0) + recorder.bytes;
+        if (bytes > (prefix?.bytes || 0) && bytes < piece.length) {
+          prefix = { bytes, chunks: base ? [...base.chunks, ...recorder.chunks] : recorder.chunks.slice() };
         }
       };
       const liveProgress = (context) => {
         if (!context) return null;
-        const assembly = context.recorder?.assembly;
-        return assembly?.buffer ? { bytes: assembly.validBytes, assembly } : null;
-      };
-      const releaseContexts = (contexts, keepAssembly = prefix?.assembly) => {
-        for (const context of contexts) {
-          const assembly = context?.recorder?.assembly;
-          releaseAssembly(assembly, keepAssembly);
-          // Resume copies a verified prefix into a fresh logical-piece assembly. Once this
-          // copy settles, the original prefix must not stay live through context references.
-          releaseAssembly(context?.base?.assembly, keepAssembly);
-          if (context) { context.base = null; context.recorder = null; }
-        }
+        const chunks = context.recorder.chunks.slice();
+        let bytes = context.base?.bytes || 0;
+        for (const chunk of chunks) bytes += chunk.byteLength;
+        return { bytes, chunks: context.base ? [...context.base.chunks, ...chunks] : chunks };
       };
 
       // Failing a piece ends acceleration for the whole video, and the list can be as short as
@@ -976,25 +824,22 @@
       // after a pause; node health and bans have changed by then, so it is rebuilt each time.
       for (let round = 0; round < PIECE_ROUNDS; round += 1) {
         if (round) {
-          diagnostics.pieceRetryRounds += 1;
           if (performance.now() - startedAt > PIECE_RETRY_WINDOW_MS) break;
-          try { await pause(Math.min(2000, 500 * (2 ** (round - 1))), signal); }
-          catch (error) { releasePrefix(); throw error; }
+          await pause(roundPause(round), signal);
         }
         const candidates = pieceCandidates(piece, resolver, preferredUrls, round, kind);
         const limit = Math.min(8, candidates.length);
         const batchWidth = probe ? limit : 2;
         const tried = new Set();
         while (tried.size < limit) {
-          if (signal?.aborted) { releasePrefix(); throw abortError(signal.reason); }
+          if (signal?.aborted) throw abortError(signal.reason);
           // A node banned while this piece was waiting is skipped, unless only banned nodes are left.
           const untried = candidates.filter((url) => !tried.has(url));
           const open = untried.filter(allowed);
           const pair = (open.length ? open : untried).slice(0, batchWidth);
           if (!pair.length) break;
-          // Only the first copy of a piece's first pair is its first try; later pairs and rounds retry.
           const retryPair = round > 0 || tried.size > 0;
-          pair.forEach((url) => { tried.add(url); attemptedUrls.add(url); });
+          pair.forEach((url) => tried.add(url));
           const controllers = pair.map(() => new AbortController());
           const cancelAll = () => controllers.forEach((controller) => controller.abort(abortError(signal?.reason)));
           if (signal?.aborted) cancelAll();
@@ -1018,7 +863,8 @@
               ? deadlineDeficitSamples + 1
               : 0;
             // A clearly slow node is rescued immediately. If the whole route is slow,
-            // two consecutive deficit samples may spend the same one-per-range budget.
+            // two consecutive deficit samples may spend the same per-range rescue budget
+            // (createEarlyHedge).
             if (Number.isFinite(deadlineAt)
               && ((missesDeadline && slowerThanPeers) || deadlineDeficitSamples >= 2)) {
               firstBecameStraggler();
@@ -1028,27 +874,25 @@
           const attempts = pair.map((url, pairIndex) => (async () => {
             if (pairIndex) await new Promise((resolve, reject) => {
               let timer = null, settled = false, earlyClaimed = false;
-              let unsubscribeHol = () => {};
               const finish = (operation) => {
                 if (settled) return;
                 settled = true;
                 if (timer) clearTimeout(timer);
-                unsubscribeHol();
                 controllers[pairIndex].signal.removeEventListener("abort", canceled);
                 operation();
               };
-              const measured = hedgeDelayMs(settings, startup, readBufferAhead());
+              const measured = hedgeDelayMs(settings);
               const delay = probe ? 0 : startup
                 ? Math.min(hasDeadline ? 200 : 250, measured)
                 : measured;
               const copyBps = () => (typeof resolver.speed === "function" ? resolver.speed(url) || 0 : 0);
               // A playback-deadline request decides once its first copy has a connection (see
               // hedgeDue); one without a deadline (compatibility mode, the desktop client)
-              // keeps main's delay from the moment the piece asked, queue time included.
+              // keeps the fixed hedge delay (hedgeDelayMs), counted from the moment the piece
+              // asked, queue time included.
               const check = () => {
                 if (settled) return;
-                const dynamicDelay = probe ? delay : hedgeDelayMs(settings, startup, readBufferAhead());
-                if (contexts[0] && hedgeDue(contexts[0], dynamicDelay, deadlineNow(), copyBps(), earlyHedge)) return finish(resolve);
+                if (contexts[0] && hedgeDue(contexts[0], delay, deadlineNow(), copyBps(), earlyHedge)) return finish(resolve);
                 timer = setTimeout(check, 50);
               };
               if (hasDeadline && !probe) timer = setTimeout(check, 0);
@@ -1066,16 +910,11 @@
               };
               if (controllers[pairIndex].signal.aborted) canceled();
               else controllers[pairIndex].signal.addEventListener("abort", canceled, { once: true });
-              unsubscribeHol = earlyHedge?.subscribeHol?.(piece.index, () => {
-                if (settled || probe || earlyClaimed) return;
-                earlyClaimed = true;
-                finish(resolve);
-              }) || (() => {});
             });
             // Resume from the longest prefix known when the request really starts: an earlier
             // failed attempt, or what the still-running first copy has received by then.
             let base = null;
-            let recorder = null;
+            const recorder = { bytes: 0, chunks: [] };
             const begin = () => {
               if (!pairIndex) firstStartedAt = performance.now();
               base = prefix && prefix.bytes >= RESUME_MIN_BYTES ? prefix : null;
@@ -1084,14 +923,6 @@
                 if (live && live.bytes >= RESUME_MIN_BYTES && live.bytes > (base?.bytes || 0)) base = live;
               }
               if (base && base.bytes >= piece.length) base = null;
-              if (base) {
-                diagnostics.partialResumeAttempts += 1;
-                diagnostics.partialResumeBytes += base.bytes;
-              }
-              const assembly = new core.PieceBuffer(piece.length);
-              if (pairIndex) hedgeAssemblies.add(assembly);
-              if (base) assembly.copyPrefixFrom(base.assembly, base.bytes);
-              recorder = { bytes: 0, offset: base?.bytes || 0, assembly };
               const startedAt = performance.now();
               contexts[pairIndex] = { base, recorder, startedAt, seenBytes: 0, seenAt: startedAt, length: piece.length - (base?.bytes || 0) };
               return {
@@ -1105,12 +936,11 @@
               const result = await attempt(piece, url, controllers[pairIndex].signal, kind, resolver,
                 priority + (pairIndex ? 20 : 0), begin, deadline, pairIndex ? null : observeFirst,
                 probe ? QUEUE_CRITICAL : startup ? QUEUE_STARTUP : QUEUE_ORDINARY,
-                probe ? { isHedge: false, copyIndex: pairIndex, probe: true }
+                probe ? { probe: true, copyIndex: pairIndex }
                   : { isHedge: pairIndex > 0, copyIndex: pairIndex, retry: retryPair && pairIndex === 0 });
-              const completed = result;
-              // A winner's backing buffer is the logical piece. Drop every losing or
-              // superseded assembly immediately after its request is aborted below.
-              return { ...completed, copyIndex: pairIndex, isHedge: pairIndex > 0 && !probe };
+              return base
+                ? { bytes: core.concatChunks([...base.chunks, result.bytes], piece.length), total: result.total, url: result.url }
+                : result;
             } catch (error) {
               keepProgress(base, recorder);
               if (!pairIndex) firstFailed();
@@ -1119,110 +949,23 @@
           })());
           try {
             const winner = await Promise.any(attempts);
-            // A startup probe races several copies at once: its losers are probe losses,
-            // not hedges, and say nothing about hedging.
-            if (probe) {
-              diagnostics.probeWon += 1;
-              diagnostics.probeLost += contexts.filter(Boolean).length - 1;
-            }
-            const startedHedges = probe ? [] : contexts.slice(1).filter(Boolean);
-            if (startedHedges.length) {
-              if (winner.isHedge) {
-                diagnostics.hedgeWon += 1;
-                const winningContext = contexts[winner.copyIndex];
-                diagnostics.hedgeBytesUseful += winningContext?.recorder.bytes || 0;
-                hedgeHostMetric(winner.url, "win", winningContext?.recorder.bytes || 0);
-                diagnostics.hedgeBytesWasted += Math.max(0,
-                  (contexts[0]?.recorder.bytes || 0) - (winningContext?.base?.bytes || 0));
-                if (hasDeadline) diagnostics.deadlineRescues += 1;
-              } else {
-                diagnostics.hedgeLost += startedHedges.length;
-                startedHedges.forEach((context) => {
-                  const index = contexts.indexOf(context);
-                  hedgeHostMetric(pair[index], "loss", context.recorder.bytes);
-                });
-              }
-              if (!winner.isHedge) diagnostics.hedgeBytesWasted += startedHedges.reduce((sum, context) => sum + context.recorder.bytes, 0);
-            }
             controllers.forEach((controller) => {
               if (!controller.signal.aborted) controller.abort(new DOMException("并发副本已取消", "AbortError"));
             });
             if (settings.autoConcurrency) autoConcurrency.delivered(piece.length);
-            releaseContexts(contexts, null);
-            releasePrefix();
             return winner;
           } catch (aggregate) {
             lastError = aggregate?.errors?.at?.(-1) || aggregate;
-            if (signal?.aborted) {
-              if (probe) diagnostics.probeCanceled += contexts.filter(Boolean).length;
-              else diagnostics.hedgeCanceled += contexts.slice(1).filter(Boolean).length;
-              releaseContexts(contexts, null);
-              releasePrefix();
-              throw abortError(signal.reason);
-            }
-            if (probe) diagnostics.probeLost += contexts.filter(Boolean).length;
-            else contexts.forEach((context, index) => {
-              if (index === 0 || !context) return;
-              diagnostics.hedgeLost += 1;
-              diagnostics.hedgeBytesWasted += context.recorder.bytes;
-              hedgeHostMetric(pair[index], "loss", context.recorder.bytes);
-            });
-            releaseContexts(contexts);
+            if (signal?.aborted) throw abortError(signal.reason);
           } finally {
             signal?.removeEventListener("abort", cancelAll);
           }
         }
       }
-
-      // A synthetic host can fail as a group for a short period. Spend one bounded final
-      // attempt on the unmodified PlayURL address, resuming any verified prefix already read.
-      if (!signal?.aborted && lastChanceBudget && !lastChanceBudget.used && typeof resolver.originalCandidates === "function") {
-        const original = resolver.originalCandidates().find((url) => !attemptedUrls.has(url) && allowed(url));
-        if (original) {
-          lastChanceBudget.used = true;
-          diagnostics.lastChanceOriginalAttempts += 1;
-          let base = null;
-          let recorder = null;
-          const begin = () => {
-            base = prefix && prefix.bytes >= RESUME_MIN_BYTES ? prefix : null;
-            const assembly = new core.PieceBuffer(piece.length);
-            if (base) assembly.copyPrefixFrom(base.assembly, base.bytes);
-            recorder = { bytes: 0, offset: base?.bytes || 0, assembly };
-            return {
-              recorder,
-              part: base
-                ? { index: piece.index, start: piece.start + base.bytes, end: piece.end, length: piece.length - base.bytes }
-                : piece
-            };
-          };
-          try {
-            const result = await attempt(piece, original, signal, kind, resolver, priority + 80, begin, deadline, null,
-              QUEUE_CRITICAL, { lastChanceOriginal: true });
-            diagnostics.lastChanceOriginalSuccesses += 1;
-            if (settings.autoConcurrency) autoConcurrency.delivered(piece.length);
-            releaseAssembly(base?.assembly);
-            releasePrefix();
-            return result;
-          } catch (error) {
-            diagnostics.lastChanceOriginalFailures += 1;
-            keepProgress(base, recorder);
-            releaseAssembly(recorder?.assembly, prefix?.assembly);
-            releaseAssembly(base?.assembly, prefix?.assembly);
-            recorder = null;
-            base = null;
-            lastError = error;
-            if (signal?.aborted) {
-              releasePrefix();
-              throw abortError(signal.reason);
-            }
-          }
-        }
-      }
-      releasePrefix();
       throw lastError || new Error("没有可用 CDN");
     }
 
-    async function delayedAttempt(piece, url, delayMs, signal, kind, resolver, controller, priority = 0, recorder = null, candidateIndex = -1) {
+    async function delayedAttempt(piece, url, delayMs, signal, kind, resolver, controller, priority = 0, telemetry = null) {
       if (delayMs > 0) {
         await new Promise((resolve, reject) => {
           const timer = setTimeout(resolve, delayMs);
@@ -1235,22 +978,11 @@
         });
       }
       if (signal?.aborted) throw abortError(signal.reason);
-      const begin = recorder ? () => ({ part: piece, recorder }) : null;
-      if (candidateIndex >= 0) diagnostics.startupMetaAttempts += 1;
-      try {
-        return await attempt(piece, url, controller.signal, kind, resolver, priority, begin, null, null, QUEUE_CRITICAL,
-          candidateIndex >= 0 ? { startupMeta: true, candidateIndex } : null);
-      } catch (error) {
-        if (candidateIndex >= 0 && error?.name !== "AbortError") diagnostics.startupMetaFailures += 1;
-        throw error;
-      }
+      return attempt(piece, url, controller.signal, kind, resolver, priority, null, null, null, QUEUE_CRITICAL, telemetry);
     }
 
     async function startupAttempt(piece, candidates, resolver, options) {
-      candidates = candidates.slice(0, MAX_STARTUP_RACE_CANDIDATES);
       const controllers = candidates.map(() => new AbortController());
-      const progress = candidates.map(() => ({ bytes: 0, offset: 0, assembly: null }));
-      const startedAt = performance.now();
       const cancelAll = () => controllers.forEach((controller) => {
         if (!controller.signal.aborted) controller.abort(abortError(options.signal?.reason));
       });
@@ -1262,37 +994,23 @@
           winner = await Promise.any(candidates.map((url, index) => delayedAttempt(
             piece,
             url,
-            STARTUP_RACE_DELAYS_MS[index],
+            index === 0 ? 0 : index === 1 ? 120 : 300,
             options.signal,
             options.kind || "meta",
             resolver,
             controllers[index],
             220,
-            progress[index],
-            index
+            { startupMeta: true, copyIndex: index }
           )));
         } catch (aggregate) {
           if (options.signal?.aborted) throw abortError(options.signal.reason);
           throw aggregate?.errors?.at?.(-1) || aggregate;
         }
-        const winnerIndex = candidates.indexOf(winner.url);
-        const winnerHost = new URL(winner.url).hostname;
-        const winnerLatencyMs = Math.max(0, Math.round(performance.now() - startedAt));
-        const loserWastedBytes = progress.reduce((total, item, index) => total + (index === winnerIndex ? 0 : item.bytes), 0);
-        diagnostics.startupMetaWins += 1;
-        diagnostics.startupMetaWinnerHost = winnerHost;
-        diagnostics.startupMetaWinnerLatencyMs = winnerLatencyMs;
-        diagnostics.startupMetaLoserWastedBytes += loserWastedBytes;
-        diagnostics.lastStartupMetaRace = { winnerHost, winnerLatencyMs, loserWastedBytes, candidateCount: candidates.length };
         controllers.forEach((controller) => {
           if (!controller.signal.aborted) controller.abort(new DOMException("并发副本已取消", "AbortError"));
         });
         return winner;
       } finally {
-        for (const item of progress) {
-          item.assembly?.release();
-          item.assembly = null;
-        }
         options.signal?.removeEventListener("abort", cancelAll);
       }
     }
@@ -1312,11 +1030,7 @@
       // send their first pieces to the same node.
       const turn = assignTurn;
       assignTurn = (assignTurn + 1) % 4096;
-      const useEct = typeof resolver.schedulingScore === "function"
-        && (typeof resolver.usesSmartScheduling !== "function" || resolver.usesSmartScheduling());
-      const measure = useEct
-        ? (url) => Math.max(0, Number(resolver.schedulingScore(url, 1024 * 1024, "media")) || 0)
-        : typeof resolver.speed === "function" ? (url) => Math.max(0, Number(resolver.speed(url)) || 0) : () => 0;
+      const measure = typeof resolver.speed === "function" ? (url) => Math.max(0, Number(resolver.speed(url)) || 0) : () => 0;
       let known = urls.map(measure);
       const positive = known.filter((value) => value > 0);
       if (!positive.length) return Array.from({ length: count }, (_ignored, index) => urls[(index + turn) % urls.length]);
@@ -1372,6 +1086,29 @@
       return primary ? [primary, ...urls.filter((url) => url !== primary)] : urls;
     }
 
+    // Hands the finished pieces to onOrderedChunk in order: each one as soon as every piece
+    // before it has been handed over. done() waits for what has been handed over so far.
+    function orderedDelivery(pieces, onOrderedChunk) {
+      const ordered = new Array(pieces.length);
+      let next = 0;
+      let operation = Promise.resolve();
+      return {
+        add(index, result) {
+          ordered[index] = result;
+          operation = operation.then(async () => {
+            while (ordered[next]) {
+              const item = ordered[next];
+              ordered[next] = null;
+              await onOrderedChunk(item.bytes, pieces[next], item.total);
+              next += 1;
+            }
+          });
+          return operation;
+        },
+        done: () => operation
+      };
+    }
+
     async function downloadStartupRange(range, resolver, options) {
       semaphore.setLimit(config().concurrency);
       const piece = { index: 0, start: range.start, end: range.end, length: range.length };
@@ -1382,12 +1119,12 @@
       for (let round = 0; round < PIECE_ROUNDS; round += 1) {
         if (round) {
           if (performance.now() - startedAt > PIECE_RETRY_WINDOW_MS) break;
-          await pause(Math.min(2000, 500 * (2 ** (round - 1))), options.signal);
+          await pause(roundPause(round), options.signal);
         }
         let candidates = (typeof resolver.startupCandidates === "function" ? resolver.startupCandidates() : resolver.urls())
           .filter((url, index, all) => all.indexOf(url) === index)
-          .slice(0, MAX_STARTUP_RACE_CANDIDATES);
-        if (!candidates.length && round) candidates = resolver.ordered(round).slice(0, MAX_STARTUP_RACE_CANDIDATES);
+          .slice(0, 3);
+        if (!candidates.length && round) candidates = resolver.ordered(round).slice(0, 3);
         if (!candidates.length) break;
         try {
           const winner = await startupAttempt(piece, candidates, resolver, options);
@@ -1408,7 +1145,6 @@
     async function downloadStartupMediaRange(range, resolver, options, settings) {
       const effectiveConcurrency = settings.concurrency;
       semaphore.setLimit(effectiveConcurrency);
-      const lastChanceBudget = { used: false };
       const candidateUrls = (typeof resolver.rangeCandidates === "function" ? resolver.rangeCandidates() : resolver.urls())
         .filter((url, index, all) => all.indexOf(url) === index);
       const headLength = Math.min(range.length, Math.max(64 * 1024, settings.minChunkBytes));
@@ -1418,7 +1154,7 @@
         end: range.start + headLength - 1,
         length: headLength
       };
-      let headResult = await downloadPiece(
+      const headResult = await downloadPiece(
         head,
         resolver,
         options.signal,
@@ -1426,13 +1162,9 @@
         candidateUrls,
         "probe",
         220,
-        options.deadline,
-        null,
-        lastChanceBudget
+        options.deadline
       );
-      const headMeta = { total: headResult.total, url: headResult.url };
       await options.onOrderedChunk(headResult.bytes, head, headResult.total);
-      headResult = null;
       if (head.end >= range.end) {
         options.onStartupScheduled?.();
         return {
@@ -1440,8 +1172,8 @@
           byteLength: range.length,
           pieceCount: 1,
           streamed: true,
-          total: headMeta.total || null,
-          hosts: [new URL(headMeta.url).hostname]
+          total: headResult.total || null,
+          hosts: [new URL(headResult.url).hostname]
         };
       }
 
@@ -1457,146 +1189,45 @@
         pieceBudget,
         adaptiveMinChunk(settings, range.end - head.end, pieceBudget, candidateUrls.length)
       ).map((piece, index) => ({ ...piece, index: index + 1 }));
-      const readBufferAhead = () => {
-        try {
-          if (options.bufferAhead == null) return HEDGE_UNKNOWN_BUFFER_SECONDS;
-          const value = typeof options.bufferAhead === "function" ? Number(options.bufferAhead()) : Number(options.bufferAhead);
-          return Number.isFinite(value) && value >= 0 ? value : HEDGE_UNKNOWN_BUFFER_SECONDS;
-        } catch (_error) { return Infinity; }
-      };
-      const earlyHedge = createEarlyHedge(rescueReserve, readBufferAhead(), true);
-      const ordered = new Array(pieces.length);
-      const accountedOutOfOrder = new Set();
-      const capacityWaiters = new Set();
-      const outOfOrderReservations = new Map();
-      let nextOrderedIndex = 0;
-      let appendingIndex = -1;
-      let reservedOutOfOrderBytes = 0;
-      let outOfOrderBytes = 0;
-      const memoryWindow = { get bytes() { return outOfOrderBytes; } };
-      outOfOrderMemoryWindows.add(memoryWindow);
-      let holTriggered = false;
-      let flushOperation = Promise.resolve();
-      const wakeCapacityWaiters = () => {
-        for (const wake of capacityWaiters) wake();
-      };
-      const releaseCapacity = (index) => {
-        const bytes = outOfOrderReservations.get(index) || 0;
-        if (!bytes) return;
-        outOfOrderReservations.delete(index);
-        reservedOutOfOrderBytes = Math.max(0, reservedOutOfOrderBytes - bytes);
-        wakeCapacityWaiters();
-      };
-      const waitForCapacity = async (index, signal) => {
-        while (index > nextOrderedIndex && reservedOutOfOrderBytes + pieces[index].length > OUT_OF_ORDER_BUFFER_SCHEDULE_LIMIT_BYTES) {
-          await new Promise((resolve, reject) => {
-            const wake = () => { capacityWaiters.delete(wake); signal?.removeEventListener("abort", cancel); resolve(); };
-            const cancel = () => { capacityWaiters.delete(wake); reject(abortError(signal.reason)); };
-            capacityWaiters.add(wake);
-            if (signal?.aborted) cancel();
-            else signal?.addEventListener("abort", cancel, { once: true });
-          });
-        }
-        // Reserve before starting a request. Completed buffers and still-running pieces both
-        // consume this budget, so a batch of fast later pieces cannot overshoot the cap while
-        // the missing head piece is being rescued.
-        if (index > nextOrderedIndex && !outOfOrderReservations.has(index)) {
-          outOfOrderReservations.set(index, pieces[index].length);
-          reservedOutOfOrderBytes += pieces[index].length;
-        }
-      };
-      const observeOutOfOrder = (index, item) => {
-        if (index <= nextOrderedIndex || index === appendingIndex) return;
-        if (!accountedOutOfOrder.has(index)) {
-          accountedOutOfOrder.add(index);
-          outOfOrderBytes += item.bytes.byteLength;
-        }
-        // A previous append may still be resolving while this download completes. Find
-        // the first true gap after it, otherwise a microtask race can spend the one rescue
-        // on piece 0 even though piece 0 has already won and piece 1 is the real HOL gap.
-        let gapIndex = nextOrderedIndex;
-        if (gapIndex === appendingIndex) gapIndex += 1;
-        while (ordered[gapIndex]) gapIndex += 1;
-        const laterComplete = ordered.slice(gapIndex + 1).filter(Boolean).length;
-        if (!holTriggered && (laterComplete >= OUT_OF_ORDER_RESCUE_PIECES || outOfOrderBytes >= OUT_OF_ORDER_RESCUE_THRESHOLD_BYTES)) {
-          holTriggered = true;
-          diagnostics.holGapEvents += 1;
-          const missing = pieces[gapIndex];
-          if (missing) earlyHedge.requestHol(missing.index);
-        }
-      };
-      const flushOrdered = () => {
-        flushOperation = flushOperation.then(async () => {
-          while (ordered[nextOrderedIndex]) {
-            const index = nextOrderedIndex;
-            const item = ordered[index];
-            appendingIndex = index;
-            ordered[index] = null;
-            await options.onOrderedChunk(item.bytes, pieces[index], item.total);
-            if (accountedOutOfOrder.delete(index)) outOfOrderBytes = Math.max(0, outOfOrderBytes - item.bytes.byteLength);
-            releaseCapacity(index);
-            nextOrderedIndex += 1;
-            appendingIndex = -1;
-            wakeCapacityWaiters();
-          }
-        });
-        return flushOperation;
-      };
+      const delivery = orderedDelivery(pieces, options.onOrderedChunk);
       // The probe measured at least its own winner, so the pieces spread over the nodes by
-      // speed at once; the proven address stays each piece's first fallback. Only addresses
-      // that have delivered carry the first segment: a node whose probe never finished would
+      // speed at once; the proven address is among each piece's fallbacks, which
+      // pieceCandidates orders by measured speed. Only the probe's winner and nodes with a
+      // speed measurement carry the first segment: a node whose probe never finished would
       // otherwise get a share of it and hold up the start. The others stay available for
       // rescue, and later ranges try them.
       const measured = typeof resolver.speed === "function" ? (url) => resolver.speed(url) > 0 : () => false;
-      const provenUrls = candidateUrls.filter((url) => url === headMeta.url || measured(url));
-      const primaries = assignPrimaries(provenUrls.length ? provenUrls : [headMeta.url], resolver, pieces.length);
+      const provenUrls = candidateUrls.filter((url) => url === headResult.url || measured(url));
+      const primaries = assignPrimaries(provenUrls.length ? provenUrls : [headResult.url], resolver, pieces.length);
+      const earlyHedge = createEarlyHedge(rescueReserve);
       const pendingPieces = pieces.map(async (piece, orderedIndex) => {
-        await waitForCapacity(orderedIndex, options.signal);
-        let result;
-        try {
-          result = await downloadPiece(
-            piece,
-            resolver,
-            options.signal,
-            options.kind || "media",
-            preferredFor(primaries[orderedIndex], [headMeta.url, ...candidateUrls.filter((url) => url !== headMeta.url)]),
-            true,
-            120 - Math.min(30, piece.index),
+        const result = await downloadPiece(
+          piece,
+          resolver,
+          options.signal,
+          options.kind || "media",
+          preferredFor(primaries[orderedIndex], [headResult.url, ...candidateUrls.filter((url) => url !== headResult.url)]),
+          true,
+          120 - Math.min(30, piece.index),
           options.deadline,
-          earlyHedge,
-          lastChanceBudget,
-          { bufferAhead: options.bufferAhead }
-          );
-        } catch (error) {
-          releaseCapacity(orderedIndex);
-          throw error;
-        }
-        ordered[orderedIndex] = result;
-        earlyHedge.resolveHol(piece.index, hedgeDelayMs(settings, true, readBufferAhead()));
-        observeOutOfOrder(orderedIndex, result);
-        await flushOrdered();
-        return { total: result.total, url: result.url };
+          earlyHedge
+        );
+        await delivery.add(orderedIndex, result);
+        return result;
       });
       options.onStartupScheduled?.();
-      let allSettled = false;
-      try {
-        const results = await Promise.all(pendingPieces);
-        allSettled = true;
-        await flushOperation;
-        const totals = [headMeta, ...results].map((item) => item.total).filter(Number.isSafeInteger);
-        if (totals.length && totals.some((value) => value !== totals[0])) throw new Error("不同 CDN 返回的文件总长度不一致");
-        return {
-          bytes: null,
-          byteLength: range.length,
-          pieceCount: pieces.length + 1,
-          streamed: true,
-          total: totals[0] || null,
-          hosts: [...new Set([headMeta, ...results].map((item) => new URL(item.url).hostname))]
-        };
-      } catch (error) {
-        if (!allSettled) Promise.allSettled(pendingPieces).then(() => outOfOrderMemoryWindows.delete(memoryWindow));
-        throw error;
-      } finally { if (allSettled) outOfOrderMemoryWindows.delete(memoryWindow); }
+      const results = await Promise.all(pendingPieces);
+      await delivery.done();
+      const totals = [headResult, ...results].map((item) => item.total).filter(Number.isSafeInteger);
+      if (totals.length && totals.some((value) => value !== totals[0])) throw new Error("不同 CDN 返回的文件总长度不一致");
+      return {
+        bytes: null,
+        byteLength: range.length,
+        pieceCount: pieces.length + 1,
+        streamed: true,
+        total: totals[0] || null,
+        hosts: [...new Set([headResult, ...results].map((item) => new URL(item.url).hostname))]
+      };
     }
 
     async function downloadRange(range, resolver, options = {}) {
@@ -1634,123 +1265,25 @@
         parallel ? adaptiveMinChunk(settings, range.length, pieceConcurrency, preferredUrls.length) : Number.MAX_SAFE_INTEGER
       );
       const primaries = parallel ? assignPrimaries(preferredUrls, resolver, pieces.length) : [];
-      const readBufferAhead = () => {
-        try {
-          if (options.bufferAhead == null) return HEDGE_UNKNOWN_BUFFER_SECONDS;
-          const value = typeof options.bufferAhead === "function" ? Number(options.bufferAhead()) : Number(options.bufferAhead);
-          return Number.isFinite(value) && value >= 0 ? value : HEDGE_UNKNOWN_BUFFER_SECONDS;
-        } catch (_error) { return Infinity; }
-      };
-      const earlyHedge = createEarlyHedge(rescueReserve, readBufferAhead(), options.startup === true);
-      const lastChanceBudget = { used: false };
+      const earlyHedge = createEarlyHedge(rescueReserve);
       const progressive = typeof options.onOrderedChunk === "function";
-      const ordered = new Array(pieces.length);
-      const accountedOutOfOrder = new Set();
-      const capacityWaiters = new Set();
-      const outOfOrderReservations = new Map();
-      let nextOrderedIndex = 0;
-      let appendingIndex = -1;
-      let reservedOutOfOrderBytes = 0;
-      let outOfOrderBytes = 0;
-      const memoryWindow = progressive ? { get bytes() { return outOfOrderBytes; } } : null;
-      if (memoryWindow) outOfOrderMemoryWindows.add(memoryWindow);
-      let holTriggered = false;
-      let flushOperation = Promise.resolve();
-      const wakeCapacityWaiters = () => { for (const wake of capacityWaiters) wake(); };
-      const releaseCapacity = (index) => {
-        const bytes = outOfOrderReservations.get(index) || 0;
-        if (!bytes) return;
-        outOfOrderReservations.delete(index);
-        reservedOutOfOrderBytes = Math.max(0, reservedOutOfOrderBytes - bytes);
-        wakeCapacityWaiters();
-      };
-      const waitForCapacity = async (index, signal) => {
-        while (progressive && index > nextOrderedIndex && reservedOutOfOrderBytes + pieces[index].length > OUT_OF_ORDER_BUFFER_SCHEDULE_LIMIT_BYTES) {
-          await new Promise((resolve, reject) => {
-            const wake = () => { capacityWaiters.delete(wake); signal?.removeEventListener("abort", cancel); resolve(); };
-            const cancel = () => { capacityWaiters.delete(wake); reject(abortError(signal?.reason)); };
-            capacityWaiters.add(wake);
-            if (signal?.aborted) cancel();
-            else signal?.addEventListener("abort", cancel, { once: true });
-          });
-        }
-        if (progressive && index > nextOrderedIndex && !outOfOrderReservations.has(index)) {
-          outOfOrderReservations.set(index, pieces[index].length);
-          reservedOutOfOrderBytes += pieces[index].length;
-        }
-      };
-      const observeOutOfOrder = (index, item) => {
-        if (!progressive || index <= nextOrderedIndex || index === appendingIndex) return;
-        if (!accountedOutOfOrder.has(index)) {
-          accountedOutOfOrder.add(index);
-          outOfOrderBytes += item.bytes.byteLength;
-        }
-        // ordered[] may complete out of order while the preceding SourceBuffer append is
-        // still in flight. Skip that append when locating the gap so the rescue targets
-        // the actual missing byte range.
-        let gapIndex = nextOrderedIndex;
-        if (gapIndex === appendingIndex) gapIndex += 1;
-        while (ordered[gapIndex]) gapIndex += 1;
-        const laterComplete = ordered.slice(gapIndex + 1).filter(Boolean).length;
-        if (!holTriggered && (laterComplete >= OUT_OF_ORDER_RESCUE_PIECES || outOfOrderBytes >= OUT_OF_ORDER_RESCUE_THRESHOLD_BYTES)) {
-          holTriggered = true;
-          diagnostics.holGapEvents += 1;
-          const missing = pieces[gapIndex];
-          if (missing) earlyHedge.requestHol(missing.index);
-        }
-      };
-      const flushOrdered = () => {
-        flushOperation = flushOperation.then(async () => {
-          while (ordered[nextOrderedIndex]) {
-            const index = nextOrderedIndex;
-            const item = ordered[index];
-            appendingIndex = index;
-            ordered[index] = null;
-            await options.onOrderedChunk(item.bytes, pieces[index], item.total);
-            if (accountedOutOfOrder.delete(index)) outOfOrderBytes = Math.max(0, outOfOrderBytes - item.bytes.byteLength);
-            releaseCapacity(index);
-            nextOrderedIndex += 1;
-            appendingIndex = -1;
-            wakeCapacityWaiters();
-          }
-        });
-        return flushOperation;
-      };
-      const pendingPieces = pieces.map(async (piece) => {
-        await waitForCapacity(piece.index, options.signal);
-        let result;
-        try {
-          result = await downloadPiece(
-            piece,
-            resolver,
-            options.signal,
-            options.kind || "media",
-            preferredFor(primaries[piece.index], preferredUrls),
-            options.startup === true,
-            basePriority - Math.min(20, piece.index),
-            deadline,
-            earlyHedge,
-            lastChanceBudget,
-            { bufferAhead: options.bufferAhead }
-          );
-        } catch (error) {
-          releaseCapacity(piece.index);
-          throw error;
-        }
-        if (progressive) {
-          ordered[piece.index] = result;
-          earlyHedge.resolveHol(piece.index, hedgeDelayMs(settings, options.startup === true, readBufferAhead()));
-          observeOutOfOrder(piece.index, result);
-          await flushOrdered();
-          return { total: result.total, url: result.url };
-        }
+      const delivery = orderedDelivery(pieces, options.onOrderedChunk);
+      const results = await Promise.all(pieces.map(async (piece) => {
+        const result = await downloadPiece(
+          piece,
+          resolver,
+          options.signal,
+          options.kind || "media",
+          preferredFor(primaries[piece.index], preferredUrls),
+          options.startup === true,
+          basePriority - Math.min(20, piece.index),
+          deadline,
+          earlyHedge
+        );
+        if (progressive) await delivery.add(piece.index, result);
         return result;
-      });
-      let allSettled = false;
-      try {
-      const results = await Promise.all(pendingPieces);
-      allSettled = true;
-      if (progressive) await flushOperation;
+      }));
+      if (progressive) await delivery.done();
       const totals = results.map((item) => item.total).filter(Number.isSafeInteger);
       if (totals.length && totals.some((value) => value !== totals[0])) throw new Error("不同 CDN 返回的文件总长度不一致");
       return {
@@ -1761,27 +1294,10 @@
         total: totals[0] || null,
         hosts: [...new Set(results.map((item) => new URL(item.url).hostname))]
       };
-      } catch (error) {
-        if (!allSettled && memoryWindow) Promise.allSettled(pendingPieces).then(() => outOfOrderMemoryWindows.delete(memoryWindow));
-        throw error;
-      } finally { if (allSettled && memoryWindow) outOfOrderMemoryWindows.delete(memoryWindow); }
     }
 
-    return Object.freeze({
-      downloadRange,
-      applySettings,
-      getConcurrency: () => semaphore.limit,
-      getDiagnostics: () => ({ ...diagnostics, hedgeHosts: [...hedgeHostMetrics.values()].map((item) => ({ ...item })),
-        memory: {
-          ...core.pieceBufferMemory(),
-          resumePrefixBytes: resumePrefixBytesLive,
-          hedgeLiveBytes: [...hedgeAssemblies].reduce((sum, assembly) => sum + (assembly?.buffer ? assembly.expectedLength : 0), 0),
-          outOfOrderBytes: [...outOfOrderMemoryWindows].reduce((sum, window) => sum + window.bytes, 0)
-        },
-        lastStartupMetaRace: diagnostics.lastStartupMetaRace ? { ...diagnostics.lastStartupMetaRace } : null,
-        active: semaphore.active, queued: semaphore.queue.length, concurrency: semaphore.limit, autoConcurrency: config().autoConcurrency ? autoConcurrency.status() : null })
-    });
+    return Object.freeze({ downloadRange, applySettings, getConcurrency: () => semaphore.limit });
   }
 
-  root.__BILI_IDM_DOWNLOADER_FACTORY__ = Object.freeze({ createDownloader, createAutoConcurrency, autoConcurrency, timeoutProfile: requestTimeouts, registerAttemptObserver, registerRouteAdvisor });
+  root.__BILI_IDM_DOWNLOADER_FACTORY__ = Object.freeze({ createDownloader, createAutoConcurrency, autoConcurrency, registerAttemptObserver, registerRouteAdvisor });
 })(globalThis);

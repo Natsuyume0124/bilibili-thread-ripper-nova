@@ -25,8 +25,7 @@
 
   history.replaceState(null, "", `/video/${BVID}`);
   root.__INITIAL_STATE__ = { videoData: { bvid: BVID, cid: 101 } };
-  // A playable video address: an empty dash is rejected and fetched again from the API.
-  root.__playinfo__ = { data: { dash: { duration: 100, video: [{ id: 80, baseUrl: "https://test.bilivideo.com/takeover.m4s" }], audio: [] } } };
+  root.__playinfo__ = { data: { dash: { duration: 100, video: [], audio: [] } } };
   root.__BILI_RANGE_CORE__ = {
     normalizeSettings(value) {
       return { enabled: value?.enabled !== false, takeover: value?.takeover === "compat" ? "compat" : "full", mode: "mainland", customHosts: [], concurrency: 8 };
@@ -37,13 +36,7 @@
     supports: () => nativeCoreReady,
     createNativePlayer: (options) => fakePlayer("compat", options)
   };
-  // Route keys include the transport mode, so another engine asks the API for the playinfo
-  // instead of reusing the one the page loaded with.
   root.fetch = async function fakeFetch(input) {
-    const url = new URL(String(input), location.href);
-    const json = (data) => new Response(JSON.stringify({ code: 0, data }), { status: 200, headers: { "content-type": "application/json" } });
-    if (url.origin === "https://api.bilibili.com" && url.pathname === "/x/web-interface/view") return json({ aid: 1, bvid: BVID, cid: 101, pages: [{ cid: 101 }] });
-    if (url.origin === "https://api.bilibili.com" && /\/x\/player\/(?:wbi\/)?playurl$/.test(url.pathname)) return json(root.__playinfo__.data);
     throw new Error(`unexpected request: ${input}`);
   };
 
@@ -78,17 +71,15 @@
     const fourth = created[3];
     const output = {
       created: created.map((item) => item.engine),
-      architecture: root.__biliThreadRipperDebug.getStats().architecture,
       checks: {
         startsFull: first?.engine === "full",
         waitsForNativeCore: beforeCore === 1,
         compatOnceCoreReady: second?.engine === "compat" && second.at > switchedAt,
         backToFull: third?.engine === "full",
-        fallsBackWithoutCore: fourth?.engine === "full" && fourth.at - fallbackAskedAt >= 2500 && fourth.at - fallbackAskedAt < 7000,
-        architectureFollowsEngine: root.__biliThreadRipperDebug.getStats().architecture === "bilibili-native-ui-progressive-mse-0.8-core"
+        fallsBackWithoutCore: fourth?.engine === "full" && fourth.at - fallbackAskedAt >= 2500 && fourth.at - fallbackAskedAt < 7000
       }
     };
-    output.pass = Object.values(output.checks).every(Boolean) && root.__biliThreadRipperDebug?.version === "__BTR_VERSION__";
+    output.pass = Object.values(output.checks).every(Boolean);
     result.textContent = JSON.stringify(output);
     result.dataset.pass = String(output.pass);
   })();

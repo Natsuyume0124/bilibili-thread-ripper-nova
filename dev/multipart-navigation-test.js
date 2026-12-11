@@ -88,8 +88,7 @@
       else await delay(5);
       return new Response(JSON.stringify({
         code: 0,
-        // The resolver rejects a dash without a playable video address, as a real one would be.
-        data: { dash: { duration: 100 + cid, video: [{ id: 80, baseUrl: `https://test.bilivideo.com/${cid}.m4s` }], audio: [] }, marker: `p${CIDS.indexOf(cid) + 1}` }
+        data: { dash: { duration: 100 + cid, video: [], audio: [] }, marker: `p${CIDS.indexOf(cid) + 1}` }
       }), { status: 200, headers: { "content-type": "application/json" } });
     }
     throw new Error(`unexpected request: ${url}`);
@@ -97,13 +96,11 @@
 
   const result = document.getElementById("multipart-navigation-result");
   root.__multipartNavigationTest = { calls, apiRequests };
-  // Route keys carry the transport and region modes after the video part: "bv…:p3|full|off".
-  const partOf = (route) => String(route || "").split("|")[0];
   setInterval(() => {
-    const finalCall = [...calls].reverse().find((item) => partOf(item.route) === `${BVID.toLowerCase()}:p3`);
+    const finalCall = [...calls].reverse().find((item) => item.route === `${BVID.toLowerCase()}:p3`);
     const output = {
       calls,
-      finalRoute: partOf(finalCall?.route),
+      finalRoute: finalCall?.route || "",
       finalMarker: finalCall?.marker || "",
       finalUpdates: finalCall?.updates || [],
       apiRequests,
@@ -124,7 +121,7 @@
   // The page-hook script follows this fixture in HTML; wait for its listener.
   document.addEventListener("DOMContentLoaded", () => root.postMessage({ channel: CHANNEL, type: "settings", payload: { enabled: true, mode: "mainland", concurrency: 32 } }, "*"), { once: true });
   const switchTimer = setInterval(() => {
-    if (!calls.some((item) => partOf(item.route).endsWith(":p1"))) return;
+    if (!calls.some((item) => item.route.endsWith(":p1"))) return;
     clearInterval(switchTimer);
     items[1].querySelector("span")?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     setTimeout(() => items[2].querySelector("span")?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })), 25);

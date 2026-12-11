@@ -20,7 +20,7 @@ const rangeOf=init=>{const [,start,end]=/bytes=(\d+)-(\d+)/.exec(init.headers.Ra
 const ok=(start,end,total)=>new Response(pattern(start,end-start+1),{status:206,headers:{"Content-Range":`bytes ${start}-${end}/${total}`}});
 
 test("a broken transfer is resumed from its received bytes instead of downloaded again",{timeout:30000},async()=>{
-  const {core,idm}=load();
+  const {idm}=load();
   const BREAKS="upos-sz-mirrorali.bilivideo.com",RESCUES="upos-sz-mirrorhw.bilivideo.com";
   const TOTAL=8388608;
   const requests=[];
@@ -52,11 +52,6 @@ test("a broken transfer is resumed from its received bytes instead of downloaded
   assert.equal(rescue.length,1);
   assert.equal(rescue[0].start,range.start+96*1024,"the rescue request asked only for the missing tail");
   assert.equal(rescue[0].end,range.end);
-  const diagnostics=downloader.getDiagnostics();
-  assert.ok(diagnostics.partialResumeAttempts>=1,"shared Full/Compat diagnostics expose resumed attempts");
-  assert.equal(diagnostics.partialResumeBytes,96*1024,"resume byte diagnostics count only the verified contiguous prefix");
-  assert.equal(core.pieceBufferMemory().activeAssemblyBytes,0,"the copied resume prefix and finished piece wrappers are released");
-  assert.equal(diagnostics.memory.resumePrefixBytes,0,"no verified prefix remains retained after success");
 });
 
 test("pieces are spread over nodes by measured speed",{timeout:30000},async()=>{
@@ -105,14 +100,6 @@ test("sub-chunks grow with the measured connection speed, but a range keeps at l
   assert.ok(requests.length<firstCounts,`the measured range uses larger pieces: ${requests.length} < ${firstCounts}`);
   assert.ok(requests.length>=4,`the spread over nodes keeps at least four pieces: ${requests.length}`);
   assert.ok(Math.max(...requests)<=1024*1024,"a sub-chunk never exceeds 1 MiB");
-});
-
-test("a resolver reports the measured speed of an address",()=>{
-  const {cdn}=load();
-  const resolver=cdn.createResolver({baseUrl:mediaUrl("upos-sz-mirrorali.bilivideo.com")},()=> "mainland");
-  assert.equal(resolver.speed(mediaUrl("upos-sz-mirrorali.bilivideo.com")),0);
-  resolver.success(mediaUrl("upos-sz-mirrorali.bilivideo.com"),5000000);
-  assert.equal(resolver.speed(mediaUrl("upos-sz-mirrorali.bilivideo.com")),5000000);
 });
 
 test("the short tail of a resumed piece is not taken for the speed of the node that fetched it",{timeout:30000},async()=>{
@@ -310,7 +297,7 @@ test("the video and the audio track each get their trials, however they take tur
 });
 
 test("a normal range leaves one connection slot for a stalled piece to change node",{timeout:30000},async()=>{
-  const {core,idm}=load();
+  const {idm}=load();
   const A="upos-sz-mirrorali.bilivideo.com",B="upos-sz-mirrorhw.bilivideo.com",all=[mediaUrl(A),mediaUrl(B)];
   const resolver={urls:()=>all,ordered:()=>all,rescueCandidates:()=>all.slice(1),rangeCandidates:()=>all,allows:()=>true,success(){},failure(){},speed:()=>0};
   const pending=[],requests=[];
@@ -329,8 +316,6 @@ test("a normal range leaves one connection slot for a stalled piece to change no
   const drain=setInterval(()=>{while(pending.length)pending.shift()();},10);
   await normal;
   clearInterval(drain);
-  assert.equal(core.pieceBufferMemory().activeAssemblyBytes,0,"hedge winner cleanup releases every PieceBuffer wrapper");
-  assert.equal(downloader.getDiagnostics().memory.hedgeLiveBytes,0,"the hedge live-byte ledger is empty after a winner settles");
 });
 
 test("an expired deadline does not blindly fan out to every piece",{timeout:30000},async()=>{
@@ -718,153 +703,4 @@ test("an overdue piece still tries a node whose slow measurement may be stale",{
   await downloader.downloadRange({start:10*64*1024,end:11*64*1024-1,length:64*1024},resolver,{parallel:true,kind:"video",maxConcurrency:1,deadlineMs:1400});
   assert.equal(requests.length,2,`the copy starts (${requests.map(item=>item.host+"@"+item.at).join(", ")})`);
   assert.ok(Date.now()-began<2500,`finished without waiting for a timeout: ${Date.now()-began} ms`);
-});
-
-// NOVA's local shadow statistics get one record per network attempt from inside the
-// downloader, where the attempt is known exactly. The record holds copied scalars and the
-// host only, the observer is registered once, and nothing it does reaches the download.
-test("each network attempt reports one scalar record to the one registered observer",{timeout:30000},async()=>{
-  const {idm}=load();
-  const OK="upos-sz-mirrorali.bilivideo.com",REFUSES="upos-sz-mirrorhw.bilivideo.com";
-  const records=[];
-  let fetches=0;
-  assert.equal(idm.registerAttemptObserver((record)=>{records.push(record);throw new Error("an observer failure stays out of the download");}),true);
-  assert.equal(idm.registerAttemptObserver(()=>{}),false,"a second observer, such as a page script, is refused");
-  const TOTAL=8388608;
-  // The first four requests fail in these ways, whichever node they go to.
-  const failures=[403,429,"network","timeout"];
-  const nativeFetch=async(url,init)=>{
-    fetches+=1;
-    const host=new URL(url).hostname;
-    const {start,end}=rangeOf(init);
-    const next=failures.shift();
-    if(next==="network")throw new TypeError("Failed to fetch");
-    if(next==="timeout")throw new DOMException("CDN 首字节超时","TimeoutError");
-    if(next)return new Response("",{status:next});
-    return ok(start,end,TOTAL);
-  };
-  const only=[mediaUrl(REFUSES),mediaUrl(OK)];
-  const resolver={urls:()=>only,ordered:()=>only,rescueCandidates:()=>only.slice(1),rangeCandidates:()=>only,allows:()=>true,success(){},failure(){},speed:()=>0};
-  const downloader=idm.createDownloader({getSettings:()=>({concurrency:1}),nativeFetch});
-  const range={start:0,end:4*256*1024-1,length:4*256*1024};
-  const result=await downloader.downloadRange(range,resolver,{parallel:true,kind:"video",maxConcurrency:1});
-  assert.equal(result.bytes.length,range.length,"the download finished although the observer threw every time");
-  await new Promise((resolve)=>setTimeout(resolve,0));
-  assert.equal(records.length,fetches,"one record per network attempt, none per progress event");
-  const outcomes=records.map((r)=>`${r.outcome}:${r.status}:${r.errorName}`);
-  assert.deepEqual(outcomes.slice(0,4),["http-refused:403:","http-refused:429:","network-error:0:TypeError","timeout:0:TimeoutError"]);
-  const success=records.find((r)=>r.outcome==="success");
-  assert.ok(success&&[OK,REFUSES].includes(success.host)&&success.status===206&&success.bytes===success.pieceBytes&&success.bytes>0);
-  for(const record of records){
-    assert.ok(Object.isFrozen(record));
-    assert.deepEqual(Object.keys(record).sort(),["attempt","bytes","copyIndex","elapsedMs","errorName","firstByteMs","generation","host","kind","outcome","pieceBytes","role","status"]);
-    assert.ok(Number.isInteger(record.generation)&&record.generation>0&&Number.isInteger(record.attempt)&&record.attempt>0);
-    assert.equal(record.kind,"video");
-    assert.ok(["primary","hedge","last_chance","retry"].includes(record.role),record.role);
-    assert.equal(record.role==="hedge",record.copyIndex>0,"a hedge is a later copy of its piece");
-    assert.ok(!/upgcxcode|deadline|\?|\//.test(JSON.stringify(record)),"no path, query or signature leaves the downloader");
-  }
-  assert.equal(new Set(records.map((r)=>r.attempt)).size,records.length,"every attempt has its own id");
-  const second=idm.createDownloader({getSettings:()=>({concurrency:1}),nativeFetch});
-  await second.downloadRange({start:0,end:255,length:256},resolver,{parallel:false,kind:"video"});
-  await new Promise((resolve)=>setTimeout(resolve,0));
-  assert.ok(records.at(-1).generation>records[0].generation,"each downloader, that is each player, has its own generation");
-});
-
-test("the takeover advisor may reorder only the copies after a piece's first, and only by an exact reordering",{timeout:30000},async()=>{
-  const {idm}=load();
-  const A="upos-sz-mirrorali.bilivideo.com",B="upos-sz-mirrorhw.bilivideo.com",C="upos-sz-mirrorcos.bilivideo.com",D="upos-sz-mirrorbd.bilivideo.com";
-  const list=[mediaUrl(A),mediaUrl(B),mediaUrl(C),mediaUrl(D)];
-  const asked=[];
-  let mode="reverse";
-  assert.equal(idm.registerRouteAdvisor((request)=>{
-    asked.push(request);
-    if(mode==="reverse")return request.hosts.map((_,index)=>request.hosts.length-1-index);
-    if(mode==="duplicate")return request.hosts.map(()=>0);
-    if(mode==="short")return [0];
-    if(mode==="null")return null;
-    throw new Error("an advisor failure keeps the downloader's own order");
-  }),true);
-  assert.equal(idm.registerRouteAdvisor(()=>[]),false,"a second advisor, such as a page script, is refused");
-  const TOTAL=8388608;
-  async function secondHost(){
-    const fetched=[];
-    // The first address refuses at once, so the piece's next copy shows which address came next.
-    const nativeFetch=async(url,init)=>{
-      const host=new URL(url).hostname;
-      fetched.push(host);
-      const {start,end}=rangeOf(init);
-      if(host===A)return new Response("",{status:403});
-      return ok(start,end,TOTAL);
-    };
-    const resolver={urls:()=>list,ordered:()=>list,rescueCandidates:()=>list,rangeCandidates:()=>list,allows:()=>true,success(){},failure(){},speed:()=>0};
-    const downloader=idm.createDownloader({getSettings:()=>({concurrency:1}),nativeFetch});
-    const range={start:0,end:256*1024-1,length:256*1024};
-    const result=await downloader.downloadRange(range,resolver,{parallel:false,kind:"video"});
-    assert.equal(result.bytes.length,range.length);
-    assert.equal(fetched[0],A,"the piece's first address never moves");
-    return fetched[1];
-  }
-  assert.equal(await secondHost(),D,"an exact reordering is used");
-  const request=asked[0];
-  assert.ok(Object.isFrozen(request)&&Object.isFrozen(request.hosts));
-  assert.deepEqual(Object.keys(request).sort(),["generation","hosts","kind","pieceBytes"]);
-  assert.deepEqual([...request.hosts],[B,C,D],"the advisor sees the hosts after the first, in the downloader's order");
-  assert.equal(request.kind,"video");
-  assert.ok(!/upgcxcode|deadline|\?|\//.test(JSON.stringify(request)),"no path, query or signature reaches the advisor");
-  for(const next of ["duplicate","short","null","throw"]){
-    mode=next;
-    assert.equal(await secondHost(),B,`${next}: anything but an exact reordering keeps the downloader's order`);
-  }
-});
-
-test("the advisor's answer is copied once inside the guard, and odd answers keep the downloader's order",{timeout:30000},async()=>{
-  const {idm}=load();
-  const A="upos-sz-mirrorali.bilivideo.com",B="upos-sz-mirrorhw.bilivideo.com",C="upos-sz-mirrorcos.bilivideo.com",D="upos-sz-mirrorbd.bilivideo.com";
-  let answer=null,asked=0;
-  assert.equal(idm.registerRouteAdvisor((request)=>{asked+=1;return answer(request);}),true);
-  const TOTAL=8388608;
-  async function secondHost(list,kind="video"){
-    const fetched=[];
-    const nativeFetch=async(url,init)=>{
-      const host=new URL(url).hostname;
-      fetched.push(host);
-      const {start,end}=rangeOf(init);
-      if(host===A)return new Response("",{status:403});
-      return ok(start,end,TOTAL);
-    };
-    const resolver={urls:()=>list,ordered:()=>list,rescueCandidates:()=>list,rangeCandidates:()=>list,allows:()=>true,success(){},failure(){},speed:()=>0};
-    const downloader=idm.createDownloader({getSettings:()=>({concurrency:1}),nativeFetch});
-    const range={start:0,end:256*1024-1,length:256*1024};
-    const result=await downloader.downloadRange(range,resolver,{parallel:false,kind});
-    assert.equal(result.bytes.length,range.length);
-    return fetched[1];
-  }
-  const four=[mediaUrl(A),mediaUrl(B),mediaUrl(C),mediaUrl(D)];
-  for(const [label,make] of [
-    ["fraction",()=>[0.5,1,2]],
-    ["negative",()=>[-1,1,2]],
-    ["out of range",()=>[0,1,3]],
-    ["array-like object",()=>({length:3,0:2,1:1,2:0})],
-    ["length getter that throws",()=>new Proxy([2,1,0],{get(target,key){if(key==="length")throw new Error("no");return target[key];}})]
-  ]){
-    answer=make;
-    assert.equal(await secondHost(four),B,`${label}: keeps the downloader's order`);
-  }
-  // An answer that changes while it is read: only the first full read is used.
-  answer=()=>{let reads=0;return new Proxy([2,1,0],{get(target,key){if(/^\d+$/.test(String(key)))return reads++<3?target[key]:0;return target[key];}});};
-  assert.equal(await secondHost(four),D,"the copy taken once is what is checked and used");
-  const before=asked;
-  answer=()=>[1,0];
-  await secondHost([mediaUrl(A),mediaUrl(B)]);
-  assert.equal(asked,before,"with one address after the first there is nothing to order, so the advisor is not asked");
-  await secondHost(four,"meta");
-  assert.equal(asked,before,"metadata requests are never advised");
-});
-
-test("only the script that loads the downloader can register its hooks; a later page script cannot",{timeout:30000},async()=>{
-  const {idm}=load();
-  await new Promise((resolve)=>setTimeout(resolve,0));
-  assert.equal(idm.registerAttemptObserver(()=>{}),false);
-  assert.equal(idm.registerRouteAdvisor(()=>[]),false);
 });

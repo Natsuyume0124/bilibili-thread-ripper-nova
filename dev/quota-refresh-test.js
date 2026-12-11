@@ -22,12 +22,14 @@
   // The viewer left the video paused; whatever the player does, it must not start it.
   let playCalls = 0;
   video.play = () => { playCalls += 1; return Promise.resolve(); };
-  // The fake object URL is not a media source, so the real element fails to load it and reports
-  // MediaError 4, which ends the player's session from 0.7.3. This test is about quota handling.
-  Object.defineProperty(video, "error", { configurable: true, get: () => null });
+  // Whether the page saw a click or a key press just now: none, unless a scenario says so.
+  // The test runner's own calls into the page count as clicks to the browser.
+  let activated = false;
+  Object.defineProperty(navigator, "userActivation", { configurable: true, get: () => ({ isActive: activated, hasBeenActive: activated }) });
   URL.createObjectURL = () => `${location.origin}/fake-media-source`;
   URL.revokeObjectURL = () => {};
 
+  // ranges: what the buffer holds before anything is written, empty unless given.
   // quotaPlan: scripted answers, true = the append throws QuotaExceededError.
   // capacitySeconds: the buffer holds that much media, like a browser's byte quota.
   // evictsPlayed: before it refuses, it drops what lies behind the playhead on its own, the
@@ -38,7 +40,7 @@
       const setup = bufferSetup?.[kind] || {};
       this.kind = kind;
       this.updating = false;
-      this.ranges = (setup.ranges || [[0, 34]]).map((range) => range.slice());
+      this.ranges = (setup.ranges || []).map((range) => range.slice());
       this.quotaPlan = (setup.quotaPlan || []).slice();
       this.capacitySeconds = setup.capacitySeconds || Infinity;
       this.evictsPlayed = setup.evictsPlayed === true;
@@ -57,6 +59,18 @@
       this.ranges = this.ranges
         .map(([from, to]) => (to <= start || from >= end ? [from, to] : from >= start && to <= end ? null : from < start ? [from, start] : [end, to]))
         .filter(Boolean);
+    }
+
+    // A segment lands at its own place in the timeline, joined with whatever it touches, as
+    // a browser's buffer reports it.
+    insert(segment) {
+      const merged = [];
+      for (const [from, to] of [...this.ranges, [segment * SEGMENT_SECONDS, (segment + 1) * SEGMENT_SECONDS]].sort((a, b) => a[0] - b[0])) {
+        const last = merged.at(-1);
+        if (last && from <= last[1] + 0.01) last[1] = Math.max(last[1], to);
+        else merged.push([from, to]);
+      }
+      this.ranges = merged;
     }
 
     finish(change) {
@@ -87,18 +101,11 @@
       if (lastMediaSource?.readyState === "ended") lastMediaSource.readyState = "open";
       if (media && heldWrite && heldWrite.kind === this.kind && heldWrite.segment === mark - 1000) {
         this.updating = true;
-        heldWrite.release = () => this.finish(() => {
-          const last = this.ranges.at(-1);
-          if (last) last[1] += SEGMENT_SECONDS;
-          else this.ranges.push([clock, clock + SEGMENT_SECONDS]);
-        });
+        heldWrite.release = () => this.finish(() => this.insert(mark - 1000));
         return;
       }
       this.finish(() => {
-        if (!media) return;
-        const last = this.ranges.at(-1);
-        if (last) last[1] += SEGMENT_SECONDS;
-        else this.ranges.push([clock, clock + SEGMENT_SECONDS]);
+        if (media) this.insert(mark - 1000);
       });
     }
 
@@ -147,6 +154,7 @@
   // so the test can see which signature the downloads would use.
   let downloadedUrls = [];
   let downloadDelayMs = 20;
+  let failingVideo = "";
   root.__BILI_IDM_DOWNLOADER_FACTORY__ = {
     createDownloader: () => ({
       async downloadRange(range, resolver, options) {
@@ -156,7 +164,9 @@
         options.onStartupScheduled?.();
         await new Promise((resolve) => setTimeout(resolve, downloadDelayMs));
         if (options.signal?.aborted) throw new DOMException("aborted", "AbortError");
-        downloadedUrls.push({ kind: options.kind, url: resolver.urls()[0] || "", segment: Math.round(range.start / 1000) - 1 });
+        if (failingVideo && new URL(resolver.urls()[0]).pathname === failingVideo) throw new Error("target video is unavailable");
+        downloadedUrls.push({ kind: options.kind, url: resolver.urls()[0] || "", segment: Math.round(range.start / 1000) - 1,
+          startup: options.startup === true, single: options.maxConcurrency === 1 });
         if (typeof options.onOrderedChunk === "function") {
           await options.onOrderedChunk(bytes, range, null);
           return { bytes: null, byteLength: range.length, pieceCount: 1, streamed: true, total: null, hosts: [] };
@@ -183,7 +193,7 @@
     audio: [representation(30280, "audio/mp4", "mp4a.40.2", 128000, deadline)]
   } } });
 
-  function startPlayer(startAt, setup, errors, logs = []) {
+  function startPlayer(startAt, setup, errors, resume = false, settings = {}) {
     clock = startAt;
     playCalls = 0;
     removals = [];
@@ -195,21 +205,22 @@
       container: document.querySelector(".bpx-player-container"),
       playinfo: playinfoAt(1000),
       initialTime: startAt,
-      initialResume: false,
-      getSettings: () => ({ enabled: true, mode: "mainland", concurrency: 8 }),
+      initialResume: resume,
+      getSettings: () => ({ enabled: true, mode: "mainland", concurrency: 8, ...settings }),
       nativeFetch: () => Promise.reject(new Error("no network in this test")),
       onState() {},
-      onLog(title) { logs.push(title); },
       onFatal(error) { errors.push(String(error?.message || error)); }
     });
   }
+  // What the player noted in its timeline, in order.
+  const notes = (player) => player.getDebug().timeline.map((item) => item.what);
   const videoBuffer = () => buffers.find((buffer) => buffer.kind === "video");
   const consecutive = (list) => list.every((value, index) => index === 0 || value === list[index - 1] + 1);
 
   // The video buffer refuses two appends once each; freeing played data lets each retry in.
   async function scriptedQuota() {
     const errors = [];
-    const player = startPlayer(30, { video: { quotaPlan: [true, false, true, false] } }, errors);
+    const player = startPlayer(30, { video: { ranges: [[0, 30]], quotaPlan: [true, false, true, false] } }, errors);
     await until(() => quotaThrows >= 2 && videoBuffer().appended.length >= 2, 8000);
     await sleep(200);
     const debug = player.getDebug();
@@ -290,23 +301,50 @@
 
   // The quota brought the forward buffer down to its floor of eight seconds, then playback
   // stalls. A recovery that kept waiting for ten seconds would never end.
+  // 音频加速 switched off: the audio is asked for as one piece over one connection and without
+  // the treatment a start gets, the video as always, and the video still starts. Switched
+  // on, the audio's first segment is a start like the video's.
+  async function plainAudio() {
+    const errors = [];
+    const kinds = (kind) => downloadedUrls.filter((item) => item.kind === kind);
+    const off = startPlayer(0, {}, errors, true, { audioAcceleration: false });
+    const started = await until(() => notes(off).includes("ready to play"), 6000);
+    await sleep(100);
+    const audioOff = kinds("audio"), videoOff = kinds("video");
+    off.destroy({ resumeNative: false });
+    const on = startPlayer(0, {}, errors, true);
+    const startedOn = await until(() => notes(on).includes("ready to play"), 6000);
+    await sleep(100);
+    const audioOn = kinds("audio");
+    on.destroy({ resumeNative: false });
+    const checks = {
+      audioOffIsOnePlainPiece: audioOff.length > 0 && audioOff.every((item) => item.single && !item.startup),
+      // The first segment and the one after it are asked for together and end in either order.
+      videoIsAsAlways: videoOff.every((item) => !item.single) && videoOff.some((item) => item.segment === 0 && item.startup),
+      audioOnStartsLikeTheVideo: audioOn.every((item) => !item.single) && audioOn.some((item) => item.segment === 0 && item.startup)
+    };
+    return { errors, started, startedOn, checks, pass: !errors.length && started && startedOn && Object.values(checks).every(Boolean) };
+  }
+
   async function recoveryUnderALoweredLimit() {
     const errors = [];
-    const logs = [];
     // A slow first segment: the player then asks for the longest buffer, ten seconds, before
     // it resumes after a stall.
     downloadDelayMs = 2100;
-    const player = startPlayer(0, { video: { ranges: [[0, 8.5]], capacitySeconds: 11, evictsPlayed: true } }, errors, logs);
+    const player = startPlayer(0, { video: { ranges: [[0, 8.5]], capacitySeconds: 11, evictsPlayed: true } }, errors);
     await until(() => videoBuffer()?.appended.length >= 1, 8000);
     downloadDelayMs = 20;
     await until(() => quotaThrows >= 2, 8000);
     await sleep(900);
     const limit = player.getDebug().bufferAheadLimit;
-    clock = 2.3; // 8.2 seconds ahead: above the limit, so nothing more is written
+    // 5.2 seconds ahead: a real stall, and the wait may only ask for what the lowered limit
+    // can still reach (six seconds), not ten.
+    clock = 5.3;
     video.dispatchEvent(new Event("waiting"));
-    const recovered = await until(() => logs.includes("缓冲补好了，可以继续播放"), 4000);
+    const recovered = await until(() => notes(player).includes("rebuffer done"), 4000);
+    const noted = notes(player).slice(-4);
     player.destroy({ resumeNative: false });
-    return { errors, limit, recovered, logs: logs.slice(-4), pass: !errors.length && limit === 8 && recovered };
+    return { errors, limit, recovered, notes: noted, pass: !errors.length && limit === 8 && recovered };
   }
 
   // The other order: playback has stalled and waits for ten seconds of buffer, then the buffer
@@ -314,16 +352,402 @@
   // failure at once instead of a video that waits for ever.
   async function aStallThatMeetsAFullBufferFails() {
     const errors = [];
-    const logs = [];
     downloadDelayMs = 2100;
-    const player = startPlayer(0, { video: { ranges: [[0, 6.2]], capacitySeconds: 9, evictsPlayed: true } }, errors, logs);
-    await until(() => logs.includes("开播需要的缓冲已经够了"), 8000);
+    const player = startPlayer(0, { video: { ranges: [[0, 6.2]], capacitySeconds: 9, evictsPlayed: true } }, errors);
+    await until(() => notes(player).includes("ready to play"), 8000);
     downloadDelayMs = 400;
     video.dispatchEvent(new Event("waiting"));
     const failed = await until(() => errors.length > 0, 6000);
+    const noted = notes(player).slice(-3);
     player.destroy({ resumeNative: false });
     downloadDelayMs = 20;
-    return { errors, failed, logs: logs.slice(-3), pass: failed && errors.length === 1 };
+    return { errors, failed, notes: noted, pass: failed && errors.length === 1 };
+  }
+
+  // A device that decodes the stream too slowly (#58): the element waits although both tracks
+  // hold far more than any wait asks for. Pausing for data used to end at once, the video was
+  // started again and the element waited again, thousands of times. Nothing is missing, so the
+  // element is left alone.
+  async function decoderStallWithDataAhead() {
+    const errors = [];
+    const player = startPlayer(2, {}, errors);
+    const started = await until(() => notes(player).includes("ready to play"), 8000);
+    await sleep(100);
+    const playsBefore = playCalls;
+    const notesBefore = notes(player).length;
+    for (let round = 0; round < 5; round += 1) video.dispatchEvent(new Event("waiting"));
+    await sleep(400);
+    const after = notes(player).slice(notesBefore);
+    player.destroy({ resumeNative: false });
+    return {
+      errors, started, playsBefore, playCalls, after,
+      pass: !errors.length && started && playCalls === playsBefore && !after.includes("rebuffer done")
+    };
+  }
+
+  // While the player waits for the data of a video the viewer means to play, the element is
+  // paused, and Bilibili's play button, which reads video.paused, showed ▶ until the wait was
+  // over. To the page it reads as playing. A pause() from the page during the wait, right after
+  // a click, is the viewer's: the page hears of it and the video does not start. One nobody
+  // clicked for is Bilibili's core (its reset before it puts its own source in place, #65) or
+  // another script, and changes nothing. Destroyed, the player leaves the element as it found it.
+  async function reportsTheViewersIntentWhileLoading() {
+    const errors = [];
+    downloadDelayMs = 300;
+    const play = video.play;
+    const player = startPlayer(2, {}, errors, true);
+    await sleep(60);
+    const readsPlaying = video.paused === false;
+    const reallyPaused = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "paused").get.call(video);
+    let pauseEvents = 0;
+    const count = () => { pauseEvents += 1; };
+    video.addEventListener("pause", count);
+    video.pause();
+    const unclickedPauseIgnored = pauseEvents === 0 && video.paused === false && player.getDebug().resumeWanted === true;
+    activated = true;
+    video.pause();
+    activated = false;
+    video.removeEventListener("pause", count);
+    const readsPausedAfter = video.paused === true;
+    // Bilibili's core starting the element by itself later does not undo that pause (#61).
+    const coreAutoplayHeldBack = await video.play().then(() => false, (error) => error?.name === "AbortError");
+    const started = await until(() => notes(player).includes("ready to play"), 8000);
+    await sleep(200);
+    const playsAfter = playCalls;
+    player.destroy({ resumeNative: false });
+    const released = !Object.prototype.hasOwnProperty.call(video, "paused") && !Object.prototype.hasOwnProperty.call(video, "pause") && video.play === play;
+    downloadDelayMs = 20;
+    return {
+      errors, readsPlaying, reallyPaused, unclickedPauseIgnored, pauseEvents, readsPausedAfter, coreAutoplayHeldBack, started, playsAfter, released,
+      pass: !errors.length && readsPlaying && reallyPaused && unclickedPauseIgnored && pauseEvents === 1 && readsPausedAfter && coreAutoplayHeldBack && started && playsAfter === 0 && released
+    };
+  }
+
+  // A speed or volume set while the start is still loading, by the viewer or by another
+  // script's remembered speed (#60), must survive the start: the player used to write the
+  // values from the start of the session back when playback was activated.
+  async function speedSetWhileLoadingIsKept() {
+    const errors = [];
+    downloadDelayMs = 300;
+    video.playbackRate = 1;
+    video.volume = 1;
+    const player = startPlayer(2, {}, errors, true);
+    await sleep(60);
+    video.playbackRate = 1.5;
+    video.volume = 0.3;
+    const started = await until(() => notes(player).includes("ready to play"), 8000);
+    await sleep(100);
+    const rate = video.playbackRate, volume = video.volume;
+    player.destroy({ resumeNative: false });
+    downloadDelayMs = 20;
+    video.playbackRate = 1;
+    video.volume = 1;
+    return { errors, started, rate, volume, pass: !errors.length && started && rate === 1.5 && Math.abs(volume - 0.3) < 0.001 };
+  }
+
+  // A wait that takes longer than a start usually does is shown for what it is: the page
+  // hears "pause" and reads the video as paused. Bilibili then shows ▶ and stops the danmaku,
+  // which used to run on over a picture that did not move. The viewer's wish to play stands:
+  // once the data is in, the video starts by itself.
+  async function longWaitReadsAsPaused() {
+    const errors = [];
+    let pauseEvents = 0;
+    const count = () => { pauseEvents += 1; };
+    downloadDelayMs = 2400;
+    video.addEventListener("pause", count);
+    const player = startPlayer(2, {}, errors, true);
+    await sleep(300);
+    const early = { playing: video.paused === false, pauseEvents };
+    await sleep(1500);
+    const later = { paused: video.paused === true, pauseEvents, wanted: player.wantsToPlay() };
+    const started = await until(() => notes(player).includes("ready to play"), 8000);
+    await sleep(100);
+    const plays = playCalls;
+    video.removeEventListener("pause", count);
+    player.destroy({ resumeNative: false });
+    downloadDelayMs = 20;
+    return {
+      errors, early, later, started, plays,
+      pass: !errors.length && early.playing && early.pauseEvents === 0 && later.paused && later.pauseEvents === 1 && later.wanted && started && plays === 1
+    };
+  }
+
+  // The browser refuses to start the video by itself (a tab opened without a click on the
+  // page): the page, told it was playing while it loaded, now hears that it is paused, and the
+  // player no longer means to start it on its own.
+  async function refusedAutoplayReadsAsPaused() {
+    const errors = [];
+    let pauseEvents = 0;
+    const count = () => { pauseEvents += 1; };
+    const play = video.play;
+    video.play = () => { playCalls += 1; return Promise.reject(new DOMException("autoplay blocked", "NotAllowedError")); };
+    video.addEventListener("pause", count);
+    const player = startPlayer(2, {}, errors, true);
+    const started = await until(() => notes(player).includes("ready to play"), 8000);
+    const told = await until(() => notes(player).includes("autoplay refused"), 2000);
+    const state = { paused: video.paused === true, pauseEvents, resumeWanted: player.getDebug().resumeWanted };
+    video.removeEventListener("pause", count);
+    video.play = play;
+    player.destroy({ resumeNative: false });
+    return { errors, started, told, playCalls, ...state, pass: !errors.length && started && told && playCalls === 1 && state.paused && state.pauseEvents === 1 && !state.resumeWanted };
+  }
+
+  // An element whose play() and pause() really change it, as Bilibili's player sees it. Its
+  // events come a moment later, as a browser's do. A new source (src, load()) drops the ones
+  // still to come, as Chrome does (seen there: pause() and then load() on a playing element
+  // fire no "pause"); with keepsEvents they come first, before the new source's "loadstart",
+  // as from one queue. None comes once the scenario is over.
+  function liveElement(keepsEvents = false) {
+    const state = { paused: true, over: false };
+    const play = video.play;
+    const load = video.load;
+    const srcSetter = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src");
+    const pending = new Map();
+    const dispatch = (type) => { if (!state.over) video.dispatchEvent(new Event(type)); };
+    const fire = (type) => {
+      const timer = setTimeout(() => { pending.delete(timer); dispatch(type); }, 0);
+      pending.set(timer, type);
+    };
+    const newSource = () => {
+      const types = [...pending.values()];
+      for (const timer of pending.keys()) clearTimeout(timer);
+      pending.clear();
+      state.paused = true;
+      if (keepsEvents) types.forEach(dispatch);
+    };
+    Object.defineProperty(video, "paused", { configurable: true, get: () => state.paused });
+    Object.defineProperty(video, "src", { configurable: true, get: () => srcSetter.get.call(video), set(value) { newSource(); srcSetter.set.call(video, value); } });
+    video.pause = function () { if (!state.paused) { state.paused = true; fire("pause"); } };
+    video.play = () => { playCalls += 1; if (state.paused) { state.paused = false; fire("play"); } return Promise.resolve(); };
+    video.load = function () { newSource(); return load.call(video); };
+    state.restore = () => {
+      state.over = true;
+      activated = false;
+      delete video.paused;
+      delete video.src;
+      delete video.pause;
+      delete video.load;
+      video.play = play;
+    };
+    return state;
+  }
+  // A play() the page makes and does not wait for; held back, it is turned down.
+  const pagePlay = () => { video.play().catch(() => {}); };
+
+  // #61: while the start loads, Bilibili's player may already have started the element, and
+  // the viewer pauses it. That pause stands: the start does not play the video again once its
+  // buffer is ready. BTR's own pause when it takes over (even right after a click, as when a
+  // recommended video was clicked) and a pause nobody clicked for (Bilibili's core, another
+  // script) are not the viewer's.
+  async function pauseDuringStartIsKept() {
+    const errors = [];
+    const element = liveElement();
+    downloadDelayMs = 700;
+    element.paused = false;
+    activated = true;
+    const player = startPlayer(2, {}, errors, true);
+    await sleep(60);
+    activated = false;
+    const ownPauseNotTheViewers = player.getDebug().resumeWanted === true;
+    pagePlay();
+    await sleep(40);
+    video.pause();
+    await sleep(40);
+    const strayPauseNotTheViewers = player.getDebug().resumeWanted === true;
+    pagePlay();
+    await sleep(40);
+    activated = true;
+    video.pause();
+    await sleep(40);
+    activated = false;
+    const viewersPauseKept = player.getDebug().resumeWanted === false;
+    // Bilibili's core then starts the element by itself when it hears that the element can
+    // play (its autoplay, seen on a real page): while it handles that event, which may come
+    // within seconds of the click, or with no click before it. Neither is carried out.
+    const volume = video.volume;
+    activated = true;
+    const coreAutoplay = new Promise((resolve) => video.addEventListener("volumechange", () => {
+      resolve(video.play().then(() => "played", (error) => error.name));
+    }, { once: true }));
+    video.volume = volume === 1 ? 0.5 : 1;
+    const answered = await coreAutoplay;
+    activated = false;
+    video.volume = volume;
+    const unclicked = await video.play().then(() => "played", (error) => error.name);
+    await sleep(40);
+    const coreAutoplayHeldBack = element.paused && answered === "AbortError" && unclicked === "AbortError";
+    const playsBefore = playCalls;
+    const started = await until(() => notes(player).includes("ready to play"), 8000);
+    await sleep(200);
+    const stayedPaused = playCalls === playsBefore && element.paused && video.paused === true;
+    player.destroy({ resumeNative: false });
+    element.restore();
+    downloadDelayMs = 20;
+    return {
+      errors, ownPauseNotTheViewers, strayPauseNotTheViewers, viewersPauseKept, coreAutoplayHeldBack, started, stayedPaused,
+      pass: !errors.length && ownPauseNotTheViewers && strayPauseNotTheViewers && viewersPauseKept && coreAutoplayHeldBack && started && stayedPaused
+    };
+  }
+
+  // The player takes over an element that is playing, right after a click (a recommended
+  // video clicked in the page). The pause that takes it over is not the viewer's, whether the
+  // browser drops its event (Chrome) or not; and the first pause the viewer then presses is.
+  async function viewersFirstPauseAfterTakeover() {
+    const runs = {};
+    const errors = [];
+    for (const keepsEvents of [false, true]) {
+      const element = liveElement(keepsEvents);
+      downloadDelayMs = 700;
+      element.paused = false;
+      activated = true;
+      const player = startPlayer(2, {}, errors, true);
+      await sleep(60);
+      activated = false;
+      const takeoverNotTheViewers = player.getDebug().resumeWanted === true;
+      pagePlay();
+      await sleep(40);
+      activated = true;
+      video.pause();
+      await sleep(40);
+      activated = false;
+      const viewersPauseCounts = player.getDebug().resumeWanted === false;
+      player.destroy({ resumeNative: false });
+      element.restore();
+      downloadDelayMs = 20;
+      runs[keepsEvents ? "eventsKept" : "eventsDropped"] = { takeoverNotTheViewers, viewersPauseCounts };
+    }
+    return { errors, ...runs, pass: !errors.length && Object.values(runs).every((run) => run.takeoverNotTheViewers && run.viewersPauseCounts) };
+  }
+
+  // And the other way: the viewer paused while the start loaded, then pressed play before it
+  // was ready. The video starts once its buffer is.
+  async function playDuringStartAfterPauseStarts() {
+    const errors = [];
+    const element = liveElement();
+    downloadDelayMs = 700;
+    const player = startPlayer(2, {}, errors, true);
+    await sleep(60);
+    pagePlay();
+    await sleep(40);
+    activated = true;
+    video.pause();
+    await sleep(40);
+    const pausedFirst = player.getDebug().resumeWanted === false;
+    pagePlay();
+    await sleep(40);
+    activated = false;
+    const wantedAgain = player.getDebug().resumeWanted === true;
+    const started = await until(() => notes(player).includes("ready to play"), 8000);
+    await sleep(200);
+    const playing = !element.paused;
+    player.destroy({ resumeNative: false });
+    element.restore();
+    downloadDelayMs = 20;
+    return { errors, pausedFirst, wantedAgain, started, playing, pass: !errors.length && pausedFirst && wantedAgain && started && playing };
+  }
+
+  // A quality switch while the start loads starts it again: the viewer's pause still stands.
+  async function pauseDuringStartSurvivesQualitySwitch() {
+    const errors = [];
+    const element = liveElement();
+    downloadDelayMs = 700;
+    const player = startPlayer(2, {}, errors, true);
+    await player.updatePlayinfo({ data: { dash: {
+      duration: SEGMENT_COUNT * SEGMENT_SECONDS,
+      video: [representation(80, "video/mp4", "avc1.640028", 2000000, 1000), { ...representation(64, "video/mp4", "avc1.640028", 1000000, 1000), height: 720 }],
+      audio: [representation(30280, "audio/mp4", "mp4a.40.2", 128000, 1000)]
+    } } });
+    await sleep(60);
+    pagePlay();
+    await sleep(40);
+    activated = true;
+    video.pause();
+    await sleep(40);
+    activated = false;
+    const sessions = player.getDebug().sessionStarts;
+    await player.setQuality(64);
+    const restarted = await until(() => player.getDebug().sessionStarts > sessions, 3000);
+    const answered = await video.play().then(() => "played", (error) => error.name);
+    const started = await until(() => notes(player).includes("ready to play"), 8000);
+    await sleep(200);
+    const stayedPaused = element.paused && player.getDebug().resumeWanted === false;
+    player.destroy({ resumeNative: false });
+    element.restore();
+    downloadDelayMs = 20;
+    return { errors, restarted, answered, started, stayedPaused, pass: !errors.length && restarted && answered === "AbortError" && started && stayedPaused };
+  }
+
+  // A start that is not meant to play by itself (自动开播 off), which Bilibili's player then
+  // starts on its own, as it does with the next part of a series: nobody paused it, so the
+  // video plays.
+  async function pageStartsAStartNobodyPaused() {
+    const errors = [];
+    const element = liveElement();
+    downloadDelayMs = 700;
+    const player = startPlayer(2, {}, errors, false);
+    await sleep(60);
+    const volume = video.volume;
+    const answered = await new Promise((resolve) => {
+      video.addEventListener("volumechange", () => resolve(video.play().then(() => "played", (error) => error.name)), { once: true });
+      video.volume = volume === 1 ? 0.5 : 1;
+    });
+    video.volume = volume;
+    await sleep(40);
+    const playing = !element.paused;
+    player.destroy({ resumeNative: false });
+    element.restore();
+    downloadDelayMs = 20;
+    return { errors, answered, playing, pass: !errors.length && answered === "played" && playing };
+  }
+
+  // A drag back into the gap before what is still buffered: the new position is downloaded
+  // up to the kept range, the segments that range already holds are not downloaded again,
+  // and once playback wants more, the downloads go on from where that range ends.
+  async function backwardSeekKeepsBufferedRange() {
+    const errors = [];
+    const player = startPlayer(50, {}, errors);
+    // Paused at 50 s, both tracks buffer 45 seconds ahead: segments 25 to 47.
+    const filled = await until(() => buffers.length === 2 && buffers.every((buffer) => buffer.ranges.some(([start, end]) => start <= 50 && end >= 95)), 6000);
+    await sleep(200);
+    const sessions = player.getDebug().sessionStarts;
+    const from = downloadedUrls.length;
+    clock = 44;
+    video.dispatchEvent(new Event("seeking"));
+    const joined = await until(() => buffers.every((buffer) => buffer.ranges.some(([start, end]) => start <= 44 && end >= 95)), 6000);
+    await sleep(300);
+    const afterSeek = downloadedUrls.length;
+    clock = 60;
+    video.dispatchEvent(new Event("timeupdate"));
+    await until(() => ["video", "audio"].every((kind) => downloadedUrls.slice(afterSeek).some((item) => item.kind === kind && item.segment >= 48)), 6000);
+    await sleep(200);
+    const keptSession = player.getDebug().sessionStarts === sessions;
+    player.destroy({ resumeNative: false });
+    const segments = (kind, list) => list.filter((item) => item.kind === kind).map((item) => item.segment);
+    const tracks = ["video", "audio"].map((kind) => {
+      const seek = segments(kind, downloadedUrls.slice(from, afterSeek));
+      const more = segments(kind, downloadedUrls.slice(afterSeek));
+      return { kind, seek, more: more.slice(0, 6), pass: seek.join() === "22,23,24" && more[0] === 48 && consecutive(more) };
+    });
+    return { errors, filled, joined, keptSession, tracks, pass: !errors.length && filled && joined && keptSession && tracks.every((track) => track.pass) };
+  }
+
+  // The same with 二级缓冲 on and 90 seconds ahead, which buffers to the end of the video:
+  // passing over what is kept finishes both tracks, and the stream is ended again.
+  async function backwardSeekKeptToTheEnd() {
+    const errors = [];
+    endOfStreamCalls = 0;
+    const player = startPlayer(50, {}, errors, false, { secondaryBuffer: true, bufferAheadSeconds: 90 });
+    const filled = await until(() => endOfStreamCalls === 1, 6000);
+    await sleep(100);
+    const from = downloadedUrls.length;
+    clock = 44;
+    video.dispatchEvent(new Event("seeking"));
+    const ended = await until(() => endOfStreamCalls === 2, 6000);
+    await sleep(300);
+    const after = downloadedUrls.slice(from);
+    player.destroy({ resumeNative: false });
+    const seek = Object.fromEntries(["video", "audio"].map((kind) => [kind, after.filter((item) => item.kind === kind).map((item) => item.segment)]));
+    return { errors, filled, ended, seek, pass: !errors.length && filled && ended && seek.video.join() === "22,23,24" && seek.audio.join() === "22,23,24" };
   }
 
   // An answer that arrives late must not put back addresses that expire sooner.
@@ -388,15 +812,50 @@
     return { errors, switched, deadlines, pass: !errors.length && switched && deadlines.length === 1 && deadlines[0] === 3000 };
   }
 
-  // Bilibili's core seeks back to a position it saved when it last reloaded its own source
-  // whenever the element reports new metadata. A drag no longer rebuilds the session, so it
-  // gives the core no such moment; a quality switch still does. After BTR once handed the
-  // video back at 30 s: a drag to 90 s stays in the session and stays at 90 s; a quality
-  // switch there must not end up at 30 s either; a real drag right after still counts; and a
-  // seek that matches no saved position is left alone.
+  async function smoothQualityKeepsAudioAndLatestChoice() {
+    const errors = [];
+    const player = startPlayer(31, {}, errors);
+    const playinfo = playinfoAt(1000);
+    playinfo.data.dash.video.push({ ...representation(64, "video/mp4", "avc1.640028", 1000000, 1000), height: 720 });
+    try {
+      await player.updatePlayinfo(playinfo);
+      const ready = await until(() => buffers.length === 2 && buffers.every((buffer) => buffer.ranges.at(-1)?.[1] >= 76)
+        && player.getDebug().playbackActivated, 4000);
+      const oldVideo = videoBuffer();
+      const audio = buffers.find((buffer) => buffer.kind === "audio");
+      const audioWrites = audio.appended.length;
+      downloadDelayMs = 150;
+      const superseded = player.setQuality(64);
+      await sleep(25);
+      const stillPlayingOld = player.getDebug().qualitySwitching && player.getDebug().qualityId === 80 && !removals.length;
+      await player.setQuality(80);
+      await superseded;
+      const canceled = !removals.length && !downloadedUrls.some((item) => item.url.includes("/64.m4s"));
+
+      failingVideo = "/64.m4s";
+      await player.setQuality(64);
+      const failedSafely = player.getDebug().qualityId === 80 && !removals.length && notes(player).includes("quality preparation failed");
+      failingVideo = "";
+      await player.setQuality(80);
+      await player.setQuality(64);
+      const switched = player.getDebug().qualityId === 64 && player.getDebug().sessionStarts === 1
+        && videoBuffer() === oldVideo && buffers.length === 2 && clock === 31 && playCalls === 0;
+      const audioUntouched = audio.appended.length === audioWrites && audio.ranges.at(-1)?.[1] >= 76
+        && removals.every((item) => item.kind === "video");
+      return { errors, ready, stillPlayingOld, canceled, failedSafely, switched, audioUntouched,
+        pass: !errors.length && ready && stillPlayingOld && canceled && failedSafely && switched && audioUntouched };
+    } finally {
+      failingVideo = "";
+      downloadDelayMs = 20;
+      player.destroy({ resumeNative: false });
+    }
+  }
+
+  // Bilibili's core restores a saved position on new metadata. An in-session drag does not
+  // emit it. With smooth switching disabled, even the legacy reload must keep the position
+  // after that drag. A real drag right after still counts.
   async function nativeRestoreAfterSeek() {
     const errors = [];
-    const logs = [];
     const twoQualities = { data: { dash: {
       duration: SEGMENT_COUNT * SEGMENT_SECONDS,
       video: [representation(80, "video/mp4", "avc1.640028", 2000000, 1000), { ...representation(64, "video/mp4", "avc1.640028", 1000000, 1000), height: 720 }],
@@ -404,11 +863,11 @@
     } } };
     video.setAttribute("src", `${location.origin}/native-source`);
     // A first takeover that hands the video back at 30 s: Bilibili's core saves that position.
-    const first = startPlayer(30, {}, errors, logs);
+    const first = startPlayer(30, {}, errors);
     await until(() => downloadedUrls.filter((item) => item.kind === "video").length >= 2, 6000);
     first.destroy({ resumeNative: true });
     // The retake, as page-hook does it a few seconds later.
-    const player = startPlayer(30, {}, errors, logs);
+    const player = startPlayer(30, {}, errors, false, { smoothQualitySwitch: false });
     await player.updatePlayinfo(twoQualities);
     await until(() => downloadedUrls.filter((item) => item.kind === "video").length >= 2, 6000);
     const sessions = player.getDebug().sessionStarts;
@@ -444,10 +903,11 @@
     await sleep(400);
     const thirdAt = clock;
     const finalUndone = player.getDebug().nativeRestoresUndone;
+    const restores = player.getDebug().timeline.filter((item) => item.what === "native restore undone").map((item) => item.detail);
     player.destroy({ resumeNative: false });
     video.removeAttribute("src");
     return {
-      errors, draggedAt, keptSession, restarted, heldAt, undone, sessionsAfterUndo, secondDrag, secondAt, thirdAt, finalUndone, logs: logs.filter((title) => /回跳/.test(title)),
+      errors, draggedAt, keptSession, restarted, heldAt, undone, sessionsAfterUndo, secondDrag, secondAt, thirdAt, finalUndone, restores,
       pass: !errors.length && draggedAt === 90 && keptSession && restarted && heldAt === 90 && undone === 1
         && sessionsAfterUndo === sessions + 1 && secondDrag && thirdAt === 100 && finalUndone === 1
     };
@@ -552,7 +1012,7 @@
   root.__runQuotaRefreshTest = async function runQuotaRefreshTest() {
     const result = document.getElementById("quota-refresh-result");
     const output = {};
-    for (const [name, scenario] of Object.entries({ scriptedQuota, fullBufferWaits, fullBufferWithNothingAhead, heldSegmentDiesWithItsSession, recoveryUnderALoweredLimit, aStallThatMeetsAFullBufferFails, repeatedRefresh, olderAnswerKeepsNewerAddresses, olderAddressOfAnotherQuality, nativeRestoreAfterSeek, seekResetsHalfWrittenSegment, lateWriteAfterSeek })) {
+    for (const [name, scenario] of Object.entries({ scriptedQuota, fullBufferWaits, fullBufferWithNothingAhead, heldSegmentDiesWithItsSession, recoveryUnderALoweredLimit, aStallThatMeetsAFullBufferFails, decoderStallWithDataAhead, reportsTheViewersIntentWhileLoading, speedSetWhileLoadingIsKept, longWaitReadsAsPaused, refusedAutoplayReadsAsPaused, pauseDuringStartIsKept, viewersFirstPauseAfterTakeover, playDuringStartAfterPauseStarts, pauseDuringStartSurvivesQualitySwitch, pageStartsAStartNobodyPaused, backwardSeekKeepsBufferedRange, backwardSeekKeptToTheEnd, repeatedRefresh, olderAnswerKeepsNewerAddresses, olderAddressOfAnotherQuality, smoothQualityKeepsAudioAndLatestChoice, nativeRestoreAfterSeek, seekResetsHalfWrittenSegment, lateWriteAfterSeek, plainAudio })) {
       try { output[name] = await scenario(); }
       catch (error) { output[name] = { pass: false, crashed: String(error?.stack || error) }; }
     }

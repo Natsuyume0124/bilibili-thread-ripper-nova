@@ -11,9 +11,11 @@
   // decoder, the buffer and the quality switching, and only its media requests are
   // downloaded here. Safari needs it, because replacing the MediaSource breaks its quality
   // switching. Nothing is intercepted until a player of this mode is created.
-  const COMPAT_ROUTE_IDLE_MS = 90000;
   let active = null;
   let passthroughFetch = nativeFetch;
+  // The bytes a player keeps for its seeks (download()): about nine minutes of 1080P, or
+  // under two of 4K at 20 Mbps.
+  const MEMORY_LIMIT_BYTES = 256 * 1024 * 1024;
 
   function nativeCore(video) {
     const wrapper = root.player?.__core?.(), dash = wrapper?.getCorePlayer?.();
@@ -23,6 +25,37 @@
       throw new Error("原生播放器接口不兼容");
     }
     return dash;
+  }
+
+  // Bilibili's core can also take pieces from other viewers over WebRTC: NC, and the P2P it
+  // calls RP, each switched on for a share of the viewers by a remote setting. Those pieces
+  // never come through the requests BTR downloads, so they are not sped up. Overseas, where
+  // few viewers are near, the attempts mostly fail after seconds of waiting while the buffer
+  // runs low. The full takeover never uses them, and the live module turns them off too.
+  // While BTR speeds up a player, its core is told not to use them, and told again whenever
+  // Bilibili switches them back on; Bilibili's own choice comes back when BTR lets go.
+  function holdPeerLoading(wrapper, dash, held) {
+    if (typeof dash.setUseNC !== "function" && typeof dash.setUseP2P !== "function") return held;
+    let next = held;
+    if (next?.dash !== dash) {
+      // The core has setters only; Bilibili's choice for this viewer is in its strategy.
+      const strategy = wrapper?.components?.ncDisableStrategy;
+      next = { dash, nc: strategy?.isUseNC, p2p: strategy?.isUseP2P };
+    }
+    // Each setter is a plain assignment in Bilibili's core (its settings model), so it is
+    // simply made again at every look: Bilibili's configuration may run again. Guarded
+    // individually so a future native change cannot disable the whole compat transport.
+    let applied = false;
+    try { if (typeof dash.setUseNC === "function") { dash.setUseNC(false); applied = true; } } catch (_error) {}
+    try { if (typeof dash.setUseP2P === "function") { dash.setUseP2P(false); applied = true; } } catch (_error) {}
+    return applied ? next : held;
+  }
+  function releasePeerLoading(held) {
+    if (!held) return;
+    try {
+      if (typeof held.nc === "boolean") held.dash.setUseNC?.(held.nc);
+      if (typeof held.p2p === "boolean") held.dash.setUseP2P?.(held.p2p);
+    } catch (_error) {}
   }
 
   function nativeSwitchPending() {
@@ -193,16 +226,10 @@
     if (!range || !Number.isSafeInteger(range.length)) return null;
     const track = owner.track(url);
     if (!track || !owner.sampleQuality()) return null;
+    // 音频加速 off: the audio is Bilibili's own request again.
+    if (track.kind === "audio" && owner.settings().audioAcceleration === false) return null;
     if (nativeSwitchPending()) owner.nativeSwitchRequest();
     return { owner, url, range, track };
-  }
-
-  function isMetadataRange(rep, range) {
-    const base = rep.segment_base || rep.segmentBase || rep.SegmentBase || {};
-    const init = core.parseByteRange(base.initialization || base.Initialization || base.initialization_range);
-    const index = core.parseByteRange(base.index_range || base.indexRange || base.IndexRange);
-    if ([init, index].some(part => part && range.start >= part.start && range.end <= part.end)) return true;
-    return !!(init && index && init.end + 1 === index.start && range.start >= init.start && range.end <= index.end);
   }
 
   // Both loaders use one downloader, with the existing CDN policy, retries,
@@ -213,53 +240,82 @@
     const { owner, range, track } = plan;
     if (signal?.aborted) throw signal.reason;
     if (owner.disposed) throw new DOMException("加速任务已停止", "AbortError");
+    // Bytes delivered before, asked for again after Bilibili's player emptied its buffer on a
+    // seek. Answered at once: dash.js takes a download faster than a few milliseconds (25 ms
+    // for the video in Bilibili's core) for a cache hit and leaves it out of its throughput,
+    // so this does not make the network look faster than it is.
+    const file = fileKey(plan.url);
+    const kept = owner.memory.get(file, range.start, range.end);
+    if (kept) {
+      // Not inside send(): an XHR never reports before send() has returned.
+      await null;
+      if (signal?.aborted) throw signal.reason;
+      if (owner.disposed) throw new DOMException("加速任务已停止", "AbortError");
+      progress(range.length, kept.total);
+      if (track.warmEnd || range.length > 64 * 1024) track.warmEnd = range.end + 1;
+      owner.remembered(track, range.length);
+      return { bytes: kept.bytes, headers: rangeHeaders(track, range, kept.total) };
+    }
     const controller = new AbortController();
     const cancel = () => controller.abort(signal.reason);
     signal?.addEventListener("abort", cancel, { once: true });
     owner.jobs.add(controller);
+    track.jobs?.add(controller);
     let received = 0, total = null;
-    const assembly = new core.PieceBuffer(range.length);
-    const metadata = isMetadataRange(track.representation, range);
-    const session = metadata ? null : owner.mediaSession(plan.url, track);
-    const startup = !!session && !session.probing &&
-      (session.lastDelivered == null || performance.now() - session.lastDelivered >= COMPAT_ROUTE_IDLE_MS);
-    if (startup) session.probing = true;
+    const chunks = [];
+    // Only a start gets the startup treatment (racing the head on every node, copying each
+    // piece early): the first media of a track, a seek, a retry. The segment that follows
+    // the last one delivered is an ordinary download; treating every request as a start
+    // cost a third to half of each segment's time and a fifth of the traffic.
+    const following = Boolean(track.warmEnd) && range.start === track.warmEnd;
     try {
-      const accept = (bytes, piece, fileTotal) => {
-        if (controller.signal.aborted) throw controller.signal.reason;
-        if (piece.start !== range.start + received || bytes.byteLength !== piece.length
-          || !Number.isSafeInteger(fileTotal) || fileTotal <= range.end
-          || (total !== null && total !== fileTotal)) throw new Error("媒体 Range 校验失败");
-        total = fileTotal;
-        assembly.write(bytes, received);
-        received += bytes.byteLength;
-        progress(received, total);
-      };
       const result = await owner.downloader.downloadRange(range, owner.resolver(plan.url, track), {
-        signal: controller.signal, parallel: true, startup, kind: metadata ? "meta" : track.kind,
-        bufferAhead: owner.bufferedAhead, deadlineMs: owner.deadlineMs, onOrderedChunk: accept
+        signal: controller.signal, parallel: true, startup: !following, kind: track.kind,
+        onOrderedChunk(bytes, piece, fileTotal) {
+          if (controller.signal.aborted) throw controller.signal.reason;
+          if (piece.start !== range.start + received || bytes.byteLength !== piece.length
+            || !Number.isSafeInteger(fileTotal) || fileTotal <= range.end
+            || (total !== null && total !== fileTotal)) throw new Error("媒体 Range 校验失败");
+          total = fileTotal;
+          chunks.push(bytes);
+          received += bytes.byteLength;
+          progress(received, total);
+        }
       });
-      if (metadata) accept(result.bytes, range, result.total);
       if (controller.signal.aborted) throw controller.signal.reason;
       if (received !== range.length || result.total !== total) throw new Error("媒体 Range 长度不符");
-      const bytes = assembly.finish();
-      if (session) session.lastDelivered = performance.now();
-      owner.delivered(track, { ...result, byteLength: received });
-      return { bytes, headers: new Headers({
-        "Content-Type": track.representation.mimeType || track.representation.mime_type || `${track.kind}/mp4`,
-        "Content-Length": String(range.length), "Content-Range": `bytes ${range.start}-${range.end}/${total}`,
-        "Accept-Ranges": "bytes"
-      }) };
+      const bytes = core.concatChunks(chunks, received);
+      // The init segment and the index are small and come first; media follows them.
+      if (track.warmEnd || range.length > 64 * 1024) track.warmEnd = range.end + 1;
+      owner.memory.put(file, range.start, bytes, total);
+      owner.delivered(track, result);
+      return { bytes, headers: rangeHeaders(track, range, total) };
     } catch (error) {
-      if (!controller.signal.aborted && !owner.disposed) owner.failed(error);
-      assembly.release();
+      track.warmEnd = 0;
+      if (!controller.signal.aborted && !owner.disposed) owner.failed(error, track);
       throw controller.signal.aborted ? controller.signal.reason : error;
     } finally {
-      if (startup) session.probing = false;
       controller.abort();
       signal?.removeEventListener("abort", cancel);
       owner.jobs.delete(controller);
+      track.jobs?.delete(controller);
     }
+  }
+
+  function rangeHeaders(track, range, total) {
+    return new Headers({
+      "Content-Type": track.representation.mimeType || track.representation.mime_type || `${track.kind}/mp4`,
+      "Content-Length": String(range.length), "Content-Range": `bytes ${range.start}-${range.end}/${total}`,
+      "Accept-Ranges": "bytes"
+    });
+  }
+
+  // A file is known by its name: the same file has other paths on other servers
+  // (/upgcxcode/… and /v1/resource/upgcxcode/…), and each quality, codec and audio track of
+  // a video is a file of its own.
+  function fileKey(url) {
+    try { const path = new URL(url).pathname; return path.slice(path.lastIndexOf("/") + 1); }
+    catch (_error) { return String(url); }
   }
 
   function responseURL(response, url) {
@@ -439,15 +495,17 @@
     installInterception();
     if (active) active.destroy();
     let tracks = [], lastVideo = null, lastAudio = null;
-    let delivered = 0, failures = 0, nativeSwitchRequests = 0;
+    let delivered = 0, failures = 0, nativeSwitchRequests = 0, remembered = 0, rememberedBytes = 0;
     let qualityState = "", guardedDash = null, releaseGuard = null;
-    let coreWaitStarted = null, coreWaitTimer = null;
-    const mediaSessions = new Map();
+    let coreWaitStarted = null, coreWaitTimer = null, peers = null;
     const cache = new Map(), jobs = new Set(), timeline = [];
+    // What this player was delivered, for its seeks (download()). A new player starts empty.
+    const memory = core.createRangeCache(MEMORY_LIMIT_BYTES);
     let lastError = "";
     const settings = () => core.normalizeSettings(options.getSettings());
+    // In English for the diagnostic copy; an error goes in as the message it was thrown with.
     const note = (what, detail = "") => {
-      timeline.push({ at: Math.round(performance.now()), time: Number(video.currentTime) || 0, what, detail });
+      timeline.push({ at: Math.round(performance.now()), time: Math.round((Number(video.currentTime) || 0) * 10) / 10, what, detail: String(detail) });
       if (timeline.length > 120) timeline.shift();
     };
     const update = playinfo => {
@@ -461,12 +519,67 @@
     update(options.playinfo);
     const urls = representation => [representation.baseUrl || representation.base_url, ...[].concat(representation.backupUrl || representation.backup_url || [])].filter(Boolean);
     const pathOf = url => { try { return new URL(url).pathname; } catch (_error) { return ""; } };
+    // A file of this video that the playinfo BTR holds does not list (#71). Another script
+    // can hand Bilibili's player a playinfo of its own, with a quality or an address BTR
+    // never saw; BTR reads Bilibili's answers before such a script changes them. The
+    // request is still the player's own and goes to a Bilibili video server, so it is sped
+    // up like the others, from its own address: the servers of the list are asked for the
+    // same file. It used to be left alone, and with it the whole video track, while the
+    // audio next to it was sped up.
+    //
+    // Only files of the video being played: a file is named after the video's cid, and the
+    // files BTR knows give that away. A preview or an advertisement elsewhere on the page
+    // is not this player's business. A file the other servers refuse is left to Bilibili
+    // from then on.
+    const outside = new Map();
+    // Their refusals are counted apart from the ban list of the listed files: an address
+    // another script brought along must not get a server banned for the rest of the video.
+    const outsideBans = resolvers.createBanList();
+    // After this many refusals (HTTP 4xx) the file is left to Bilibili at once: the
+    // downloader would otherwise try every server for every piece, three rounds each.
+    const OUTSIDE_REFUSALS = 3;
+    const watched = new Map();
+    let transferIds = 0;
+    function watchTransfer(event) {
+      if (event?.phase === "start") {
+        const id = options.onTransfer ? options.onTransfer(event) : ++transferIds;
+        const track = outside.get(pathOf(event.url));
+        if (track) watched.set(id, track);
+        return id;
+      }
+      const track = watched.get(event?.id);
+      if (track && event.phase !== "progress") {
+        watched.delete(event.id);
+        const status = Number(event.error?.status) || 0;
+        if (event.phase === "error" && status >= 400 && status < 500 && !track.refused && ++track.refusals >= OUTSIDE_REFUSALS) {
+          track.refused = true;
+          note("file outside the playinfo left to Bilibili", `HTTP ${status} from the other servers`);
+          for (const controller of track.jobs) controller.abort(new Error("其他服务器没有这个文件"));
+        }
+      }
+      return options.onTransfer ? options.onTransfer(event) : event?.id;
+    }
+    const cidOf = url => /\/(\d+)[^/]*-\d+-\d+\.m4s$/.exec(pathOf(url))?.[1] || "";
+    function outsideTrack(url) {
+      const path = pathOf(url), cid = cidOf(url);
+      if (!cid || !tracks.some(track => urls(track.representation).some(candidate => cidOf(candidate) === cid))) return null;
+      let track = outside.get(path);
+      if (!track) {
+        if (outside.size >= 16) outside.delete(outside.keys().next().value);
+        // Bilibili numbers its audio files 30216, 30232, 30280 (AAC), 30250 (Dolby) and 30251 (Hi-Res).
+        const id = Number(/-(\d+)\.m4s$/.exec(path)?.[1]) || 0;
+        track = { kind: [30216, 30232, 30280, 30250, 30251].includes(id) ? "audio" : "video", representation: { id: 0, baseUrl: url, base_url: url },
+          outside: true, refused: false, refusals: 0, failures: 0, jobs: new Set() };
+        outside.set(path, track);
+        note("file outside the playinfo", `${track.kind} ${path.slice(path.lastIndexOf("/") + 1)}`);
+      }
+      return track.refused ? null : track;
+    }
     function unavailable(error) {
       if (owner.disposed) return;
       owner.destroy();
       lastError = `原生播放器接口发生变化，已停止加速：${error?.message || error}`;
-      note("native quality guard unavailable", lastError);
-      options.onLog?.("已交回 B 站原生播放", lastError, "error", "playback");
+      note("native quality guard unavailable", `acceleration stopped: ${error?.message || error}`);
       options.onState?.({ playerState: "native-fallback", lastError });
     }
     function sampleQuality() {
@@ -474,7 +587,6 @@
       try {
         const dash = nativeCore(video);
         if (dash !== guardedDash) {
-          mediaSessions.clear();
           releaseGuard?.(); releaseGuard = null; guardedDash = null;
         }
         if (!dash) {
@@ -494,6 +606,11 @@
           releaseGuard = attachQualityGuard(dash, video, note, unavailable);
           guardedDash = dash;
         }
+        const held = holdPeerLoading(root.player?.__core?.(), dash, peers);
+        if (held !== peers) {
+          peers = held;
+          note("peer loading off", `Bilibili had NC ${peers.nc}, P2P ${peers.p2p}`);
+        }
         const quality = root.player?.getQuality?.();
         const value = `${quality?.nowQ}/${quality?.newQ}/${quality?.realQ}`;
         if (value !== qualityState) { qualityState = value; note("native quality now/target/rendered", value); }
@@ -504,10 +621,11 @@
       if (owner.disposed) return;
       sampleQuality();
       if (owner.disposed) return;
-      const rendered = tracks.find(track => track.kind === "video" && Number(track.representation.id) === Number(qualityState.split("/")[0]))?.representation;
+      const playing = tracks.find(track => track.kind === "video" && Number(track.representation.id) === Number(qualityState.split("/")[0]))?.representation;
       options.onState?.({ playerState: video.error ? "error" : video.ended ? "ended" : video.readyState >= 3 ? "ready" : "buffering",
-        lastError: video.error ? video.error.message || `媒体错误 ${video.error.code}` : lastError,
-        mode: settings().mode, quality: rendered ? root.__BILI_NATIVE_MSE_PLAYER_FACTORY__?.qualityLabel?.(rendered) || String(rendered.id) : "原生画质",
+        lastError: video.error ? video.error.message || `media error ${video.error.code}` : lastError,
+        // "native" when Bilibili's player has not said which it plays.
+        mode: settings().mode, quality: playing ? root.__BILI_NATIVE_MSE_PLAYER_FACTORY__?.qualityLabel?.(playing) || String(playing.id) : "native",
         bufferedAhead: bufferedAhead(), cdnHosts: [...cache.values()].flatMap(resolver => resolver.status()) });
     };
     function bufferedAhead() {
@@ -515,43 +633,15 @@
       for (let i = 0; i < video.buffered.length; i++) if (video.buffered.start(i) <= time && video.buffered.end(i) > time) return video.buffered.end(i) - time;
       return 0;
     }
-    function routeDiagnostics() {
-      const byHost = new Map();
-      for (const resolver of cache.values()) {
-        const urls = resolver.urls();
-        for (const route of resolver.status()) {
-          const url = urls.find(candidate => {
-            try { return new URL(candidate).hostname === route.host; } catch (_error) { return false; }
-          });
-          const candidate = {
-            ...route,
-            expectedCompletionMs: url ? Math.round(resolver.expectedCompletionMs(url, 1024 * 1024, "media")) : null
-          };
-          const previous = byHost.get(route.host);
-          if (!previous || (candidate.confidence || 0) > (previous.confidence || 0)) byHost.set(route.host, candidate);
-        }
-      }
-      return [...byHost.values()].slice(0, 32);
-    }
     const owner = {
-      disposed: false, jobs, settings, sampleQuality, bufferedAhead,
-      deadlineMs: () => video.paused || !(video.playbackRate > 0) ? Infinity : bufferedAhead() * 1000 / video.playbackRate,
-      mediaSession(url, track) {
-        const rep = track.representation;
-        const key = JSON.stringify([pathOf(url), rep.id, rep.codecs || rep.codec]);
-        let session = mediaSessions.get(track.kind);
-        if (!session || session.key !== key) {
-          session = { key, probing: false, lastDelivered: null };
-          mediaSessions.set(track.kind, session);
-        }
-        return session;
-      },
-      track: url => tracks.find(track => urls(track.representation).some(candidate => pathOf(candidate) === pathOf(url))) || null,
+      disposed: false, jobs, memory, settings, sampleQuality,
+      track: url => tracks.find(track => urls(track.representation).some(candidate => pathOf(candidate) === pathOf(url))) || outsideTrack(url),
       resolver(url, track) {
         const parsed = new URL(url), key = parsed.pathname + parsed.search;
         if (!cache.has(key)) {
           if (cache.size >= 64) cache.delete(cache.keys().next().value);
-          cache.set(key, resolvers.createResolver({ ...track.representation, baseUrl: url, base_url: url }, () => settings().mode, options.cdnBans, () => settings().customHosts));
+          cache.set(key, resolvers.createResolver({ ...track.representation, baseUrl: url, base_url: url }, () => settings().mode,
+            track.outside ? outsideBans : options.cdnBans, () => settings().customHosts));
         }
         return cache.get(key);
       },
@@ -559,21 +649,34 @@
         if (owner.disposed) return;
         if (track.kind === "video") lastVideo = track.representation;
         else lastAudio = track.representation;
+        if (track.outside) track.failures = 0;
         lastError = "";
         delivered++;
         note("native range delivered", `${track.kind} ${result.byteLength} bytes / ${result.pieceCount} pieces`);
         options.onSegment?.({ kind: track.kind, bytes: result.byteLength, pieces: result.pieceCount, hosts: result.hosts });
         publish();
       },
+      remembered(track, bytes) {
+        if (owner.disposed) return;
+        remembered++;
+        rememberedBytes += bytes;
+        note("native range from memory", `${track.kind} ${bytes} bytes`);
+        publish();
+      },
       nativeSwitchRequest() {
         nativeSwitchRequests++;
         note("quality switch: accelerated request");
       },
-      failed(error) {
+      failed(error, track) {
+        // One failure can be the network's, and Bilibili's player asks again. Two in a row:
+        // from now on it gets this file from where it asked.
+        if (track?.outside && !track.refused && ++track.failures >= 2) {
+          track.refused = true;
+          note("file outside the playinfo left to Bilibili", String(error?.message || error));
+        }
         failures++;
         lastError = String(error?.message || error);
         note("native range failed", lastError);
-        options.onLog?.("媒体分段下载失败", lastError, "error", "download");
         publish();
         // Reject the original loader request; Bilibili owns playback recovery.
       },
@@ -582,18 +685,18 @@
         owner.disposed = true;
         clearTimeout(coreWaitTimer); coreWaitTimer = null;
         releaseGuard?.(); releaseGuard = null; guardedDash = null;
+        releasePeerLoading(peers); peers = null;
         for (const controller of jobs) controller.abort();
+        memory.clear();
         events.abort();
         if (active === owner) active = null;
         // The native media source, buffers, playback position and pause state are untouched.
       }
     };
-    owner.downloader = downloaders.createDownloader({ getSettings: settings, nativeFetch, onTransfer: options.onTransfer });
+    owner.downloader = downloaders.createDownloader({ getSettings: settings, nativeFetch, onTransfer: watchTransfer });
     const events = new AbortController();
     for (const name of ["playing", "waiting", "stalled", "seeking", "seeked", "ended", "loadedmetadata", "error", "progress", "timeupdate"]) video.addEventListener(name, () => {
       if (name !== "timeupdate" && name !== "progress") note(`media ${name}`, `buffer ${bufferedAhead().toFixed(2)}s`);
-      if (name === "seeking") mediaSessions.clear();
-      if (name === "error") options.onLog?.("B 站播放器出错了", video.error?.message || `媒体错误 ${video.error?.code}`, "error", "playback");
       if (name === "playing") lastError = "";
       if (name === "timeupdate") sampleQuality();
       else publish();
@@ -612,7 +715,6 @@
       async updatePlayinfo(playinfo) { update(playinfo); },
       destroy: owner.destroy,
       getDebug: () => ({ architecture: "native-player-range-transport", transportRevision: 6, qualityGuardRevision: 11, nativeQualityGuard: !!guardedDash,
-        regionMode: options.identity?.regionMode || "off",
         qualityId: Number(qualityState.split("/")[0]) || 0, downloadedQualityId: Number(lastVideo?.id) || 0,
         width: video.videoWidth, height: video.videoHeight, currentTime: Number(video.currentTime) || 0,
         videoType: lastVideo?.mimeType || lastVideo?.mime_type || "", audioType: lastAudio?.mimeType || lastAudio?.mime_type || "",
@@ -621,20 +723,11 @@
           const [n, d = 1] = String(lastVideo?.frameRate || lastVideo?.frame_rate || 0).split("/").map(Number);
           return d ? n / d : 0;
         })(),
-        acceleratedRanges: delivered, failedRanges: failures, nativeSwitchRequests,
+        acceleratedRanges: delivered, failedRanges: failures, nativeSwitchRequests, filesOutsidePlayinfo: outside.size,
+        peerLoading: peers ? `off, Bilibili had NC ${peers.nc} P2P ${peers.p2p}` : "untouched",
+        memoryRanges: remembered, memoryRangeBytes: rememberedBytes, memoryBytes: memory.size,
         nativeQuality: qualityState, nativeSwitchPending: nativeSwitchPending(), activeRequests: jobs.size,
-        activeSubrequests: owner.downloader.getDiagnostics?.().active ?? "unavailable",
-        queuedSubrequests: owner.downloader.getDiagnostics?.().queued ?? "unavailable",
-        concurrency: owner.downloader.getDiagnostics?.().concurrency ?? "unavailable",
-        autoConcurrency: owner.downloader.getDiagnostics?.().autoConcurrency ?? "unavailable",
-        routeMetrics: routeDiagnostics(),
-        downloader: owner.downloader.getDiagnostics?.() || null,
-        memory: { ...(owner.downloader.getDiagnostics?.().memory || {}), heldSegmentBytes: "unavailable" },
-        heldSegmentBytes: "unavailable",
-        pieceBufferMemory: core.pieceBufferMemory?.() || "unavailable",
-        nativeBufferedAhead: Number(bufferedAhead().toFixed(3)),
-        mediaSourceReplacements: "unavailable", sourceBufferMetrics: "unavailable", mseAhead: "unavailable",
-        timeline: timeline.slice() })
+        mediaSourceReplacements: 0, timeline: timeline.slice() })
     });
   }
   root.__BILI_NATIVE_RANGE_PLAYER_FACTORY__ = Object.freeze({

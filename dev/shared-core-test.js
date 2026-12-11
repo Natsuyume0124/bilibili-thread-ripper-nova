@@ -15,36 +15,18 @@ const mediaUrl=host=>`https://${host}/upgcxcode/00/00/1/1-1-30080.m4s?deadline=1
 const dead=Object.assign(new Error("Range 校验失败：HTTP 503"),{name:"Error"});
 const aborted=new DOMException("并发副本已取消","AbortError");
 
-test("new defaults: smart CDN, 8 threads, error notices off",()=>{
+test("new defaults: mainland CDN, 8 threads, error notices off, live off, episodes on",()=>{
   const {core}=load();
   const defaults=core.normalizeSettings({});
-  assert.equal(defaults.mode,"smart");assert.equal(defaults.concurrency,8);assert.equal(defaults.errorNotices,false);assert.equal(defaults.debugNotices,false);
-  const chosen=core.normalizeSettings({mode:"overseas",concurrency:32,errorNotices:true});
-  assert.equal(chosen.mode,"overseas");assert.equal(chosen.concurrency,32);assert.equal(chosen.errorNotices,true);
+  assert.equal(defaults.mode,"mainland");assert.equal(defaults.concurrency,8);assert.equal("errorNotices" in defaults,false);assert.equal("debugNotices" in defaults,false);
+  const chosen=core.normalizeSettings({mode:"overseas",concurrency:32,debugNotices:true,errorNotices:true});
+  assert.equal(chosen.mode,"overseas");assert.equal(chosen.concurrency,32);assert.equal("debugNotices" in chosen,false);assert.equal("errorNotices" in chosen,false);
   assert.equal(core.normalizeSettings({concurrency:7}).concurrency,8);
-});
-
-test("PieceBuffer writes contiguous bytes once, resume-prefix copies safely, and concat has zero/one-chunk fast paths",()=>{
-  const {core}=load();
-  const original=new Uint8Array([1,2,3]);
-  assert.equal(core.concatChunks([original],3),original,"one exact chunk keeps its original backing store");
-  assert.throws(()=>core.concatChunks([],0),/没有可拼接的数据块/);
-
-  const prefix=new core.PieceBuffer(5);
-  prefix.write(new Uint8Array([4,5]));
-  const resumed=new core.PieceBuffer(5);
-  resumed.copyPrefixFrom(prefix,2);
-  resumed.write(new Uint8Array([6,7,8]),2);
-  assert.equal(resumed.complete,true);
-  const result=core.concatChunks(resumed,5);
-  assert.deepEqual(Array.from(result),[4,5,6,7,8]);
-  assert.equal(resumed.buffer,null,"finish transfers the backing array and releases the wrapper reference");
-  prefix.release();
-  assert.equal(core.pieceBufferMemory().activeAssemblyBytes,0,"completed and abandoned assemblies release their accounting");
-
-  const joined=core.concatChunks([new Uint8Array([9,10]),new Uint8Array([11])],3);
-  assert.deepEqual(Array.from(joined),[9,10,11]);
-  assert.equal(core.pieceBufferMemory().activeAssemblyBytes,0,"multi-chunk concat uses one temporary allocation");
+  assert.equal(defaults.theme,"auto");
+  for(const theme of ["auto","light","dark"]) assert.equal(core.normalizeSettings({theme}).theme,theme);
+  for(const theme of ["invalid",null,{},1]) assert.equal(core.normalizeSettings({theme}).theme,"auto");
+  assert.equal(defaults.liveEnabled,false);assert.equal(core.normalizeSettings({liveEnabled:true}).liveEnabled,true);
+  assert.equal(defaults.episodeEnabled,true);assert.equal(core.normalizeSettings({episodeEnabled:false}).episodeEnabled,false);
 });
 
 test("a node is banned after two failures that delivered 0 bytes, and only for the current video",()=>{
@@ -70,9 +52,9 @@ test("resolvers skip banned nodes but never end up with no address",()=>{
   const bans=cdn.createBanList();
   const resolver=cdn.createResolver({baseUrl:mediaUrl("upos-sz-mirrorali.bilivideo.com")},()=> "mainland",bans);
   const hostsOf=list=>Array.from(list,url=>new URL(url).hostname);
-  assert.equal(resolver.urls().length,8);
+  assert.equal(resolver.urls().length,cdn.MAINLAND_HOSTS.length);
   resolver.failure(mediaUrl("upos-sz-mirrorhw.bilivideo.com"),dead,0);
-  assert.equal(resolver.urls().length,8,"one strike does not ban");
+  assert.equal(resolver.urls().length,cdn.MAINLAND_HOSTS.length,"one strike does not ban");
   resolver.failure(mediaUrl("upos-sz-mirrorhw.bilivideo.com"),dead,0);
   for(const list of [resolver.urls(),resolver.ordered(0),resolver.rangeCandidates(),resolver.rescueCandidates(),resolver.startupCandidates()]){
     assert.ok(!hostsOf(list).includes("upos-sz-mirrorhw.bilivideo.com"));assert.ok(list.length>0);
@@ -83,7 +65,7 @@ test("resolvers skip banned nodes but never end up with no address",()=>{
   const audio=cdn.createResolver({baseUrl:mediaUrl("upos-sz-mirrorbos.bilivideo.com")},()=> "mainland",bans);
   assert.ok(!hostsOf(audio.urls()).includes("upos-sz-mirrorhw.bilivideo.com"));
   for(const host of cdn.MAINLAND_HOSTS){bans.record(mediaUrl(host),0,dead);bans.record(mediaUrl(host),0,dead);}
-  assert.equal(resolver.urls().length,8,"with every node banned the original list is used again");
+  assert.equal(resolver.urls().length,cdn.MAINLAND_HOSTS.length,"with every node banned the original list is used again");
   assert.ok(resolver.startupCandidates().length>0);
   // Without a ban list the resolver keeps its old behaviour.
   const plain=cdn.createResolver({baseUrl:mediaUrl("upos-sz-mirrorali.bilivideo.com")},()=> "mainland");
@@ -141,7 +123,7 @@ test("akamaized.net addresses are host-swapped only when Bilibili hands out noth
   const hostsOf=list=>Array.from(new Set(Array.from(list,url=>new URL(url).hostname)));
   const akamaiOnly={baseUrl:akamaiUrl("cosovbv"),backupUrl:[akamaiUrl("akam")]};
   const mainland=cdn.representationUrls(akamaiOnly,"mainland");
-  assert.equal(mainland.length,16,"two addresses on each of the eight mainland nodes");
+  assert.equal(mainland.length,cdn.MAINLAND_HOSTS.length*2,"two addresses on each mainland node");
   assert.deepEqual(hostsOf(mainland),Array.from(cdn.MAINLAND_HOSTS));
   // Node-major order: the first requests already cover both addresses.
   assert.deepEqual(Array.from(mainland.slice(0,2),url=>new URL(url).searchParams.get("os")),["cosovbv","akam"]);
@@ -151,11 +133,47 @@ test("akamaized.net addresses are host-swapped only when Bilibili hands out noth
   // With an ordinary address present nothing changes: it is the only donor.
   const mixed={baseUrl:akamaiUrl("akam"),backupUrl:[mediaUrl("upos-sz-mirrorcosov.bilivideo.com")]};
   const mixedMainland=cdn.representationUrls(mixed,"mainland");
-  assert.equal(mixedMainland.length,8);
+  assert.equal(mixedMainland.length,cdn.MAINLAND_HOSTS.length);
   assert.ok(mixedMainland.every(url=>new URL(url).searchParams.get("os")==="x"));
   assert.equal(cdn.swapOrdinaryHost(akamaiUrl("akam"),"upos-sz-mirrorali.bilivideo.com"),null);
   // A peer CDN's port must not follow the address to another node.
   assert.equal(new URL(cdn.swapOrdinaryHost("https://xy1x2x3x4xy.mcdn.bilivideo.cn:4483/upgcxcode/a/b.m4s?e=1","upos-sz-mirrorali.bilivideo.com")).port,"");
+});
+
+const RELAY_FILE="/upgcxcode/00/00/1/1-1-30080.m4s";
+const relayUrl=`https://xy1x2x3x4xy.mcdn.bilivideo.cn:8082/v1/resource${RELAY_FILE}?e=1&os=mcdn&upsig=r`;
+const edgeUrl=`https://ccf958o.edge.mountaintoys.cn:4483/v1/resource${RELAY_FILE}?e=1&os=mcdn&upsig=e`;
+
+test("a relay address is never moved to the ordinary nodes (#47)",()=>{
+  const {cdn}=load();
+  assert.equal(cdn.isRelayUrl(relayUrl),true);assert.equal(cdn.isRelayUrl(edgeUrl),true);
+  assert.equal(cdn.isRelayUrl(mediaUrl("upos-sz-estgoss.bilivideo.com")),false);assert.equal(cdn.isRelayUrl(akamaiUrl("akam")),false);
+  // The ordinary backup donates its address, wherever the relays were listed.
+  const mixed=cdn.representationUrls({baseUrl:relayUrl,backupUrl:[edgeUrl,mediaUrl("upos-sz-estgoss.bilivideo.com")]},"mainland");
+  assert.equal(mixed.length,cdn.MAINLAND_HOSTS.length);
+  assert.ok(mixed.every(url=>!cdn.isRelayUrl(url)),"no relay address on an ordinary node");
+  // With nothing but relays, the relays themselves are used, in every mode.
+  for(const mode of ["mainland","overseas"]){
+    assert.deepEqual(Array.from(cdn.representationUrls({baseUrl:relayUrl,backupUrl:[edgeUrl]},mode)),[relayUrl,edgeUrl]);
+  }
+  assert.deepEqual(Array.from(cdn.representationUrls({baseUrl:relayUrl,backupUrl:[edgeUrl]},"custom",["upos-sz-mirrorali.bilivideo.com"])),[relayUrl,edgeUrl]);
+});
+
+test("a track handed out only through relays downloads instead of ending the video (#47)",{timeout:60000},async()=>{
+  const {cdn,idm}=load();
+  let refusedCount=0;
+  const nativeFetch=async(url,init)=>{
+    const parsed=new URL(url);
+    if(parsed.hostname.includes(".mcdn."))return new Response("",{status:502});
+    if(!parsed.hostname.endsWith("mountaintoys.cn")&&parsed.pathname.startsWith("/v1/resource/")){refusedCount+=1;return new Response("",{status:403});}
+    const [,start,end]=/bytes=(\d+)-(\d+)/.exec(init.headers.Range).map(Number);
+    return new Response(new Uint8Array(end-start+1),{status:206,headers:{"Content-Range":`bytes ${start}-${end}/8388608`}});
+  };
+  const downloader=idm.createDownloader({getSettings:()=>({concurrency:8,mode:"mainland"}),nativeFetch});
+  const resolver=cdn.createResolver({baseUrl:relayUrl,backupUrl:[edgeUrl]},()=> "mainland",cdn.createBanList());
+  const range={start:0,end:1024*1024-1,length:1024*1024};
+  assert.equal((await downloader.downloadRange(range,resolver,{parallel:true,kind:"audio"})).bytes.length,range.length);
+  assert.equal(refusedCount,0,"no relay address was asked of an ordinary node");
 });
 
 test("a refused address is dropped instead of the nodes it was tried on",()=>{
@@ -246,7 +264,7 @@ test("the custom CDN mode uses only the servers picked in the settings, and only
   const settings=core.normalizeSettings({mode:"custom",customHosts:["upos-sz-mirrorcos.bilivideo.com","example.com","UPOS-SZ-MIRRORCOS.bilivideo.com","cn-gdfs-ct-01-01.bilivideo.com"]});
   assert.equal(settings.mode,"custom");
   assert.deepEqual(Array.from(settings.customHosts),["upos-sz-mirrorcos.bilivideo.com","cn-gdfs-ct-01-01.bilivideo.com"]);
-  assert.equal(core.normalizeSettings({mode:"somewhere"}).mode,"smart");
+  assert.equal(core.normalizeSettings({mode:"somewhere"}).mode,"mainland");
   // The takeover mode: full replaces the playback core, compat only downloads for it.
   assert.equal(core.normalizeSettings({}).takeover,"full");assert.equal(core.normalizeSettings({takeover:"compat"}).takeover,"compat");assert.equal(core.normalizeSettings({takeover:"a"}).takeover,"full");
   const hostsOf=list=>Array.from(list,url=>new URL(url).hostname);
@@ -264,4 +282,63 @@ test("the custom CDN mode uses only the servers picked in the settings, and only
   assert.equal(hostsOf(resolver.startupCandidates())[0],"upos-sz-mirrorali.bilivideo.com");
   hosts=["upos-sz-mirrorbos.bilivideo.com"];
   assert.deepEqual(hostsOf(resolver.urls()),["upos-sz-mirrorbos.bilivideo.com"]);
+});
+
+test("range cache: answers only what it holds whole, and holds overlapping bytes once",()=>{
+  const {core}=load();
+  const cache=core.createRangeCache(1000);
+  const bytes=(from,to)=>Uint8Array.from({length:to-from+1},(_,i)=>(from+i)&255);
+  const same=(got,from,to)=>got&&got.bytes.length===to-from+1&&got.bytes.every((value,i)=>value===((from+i)&255));
+  assert.equal(cache.get("a.m4s",0,9),null);
+  cache.put("a.m4s",100,bytes(100,199),5000);
+  assert.ok(same(cache.get("a.m4s",100,199),100,199));
+  assert.ok(same(cache.get("a.m4s",120,150),120,150));
+  assert.equal(cache.get("a.m4s",100,200),null);
+  assert.equal(cache.get("a.m4s",99,150),null);
+  assert.equal(cache.get("b.m4s",100,199),null);
+  assert.equal(cache.get("a.m4s",100,199).total,5000);
+  // 100-199 and then 150-249: the second only adds 200-249.
+  cache.put("a.m4s",150,bytes(150,249),5000);
+  assert.equal(cache.size,150);
+  assert.ok(same(cache.get("a.m4s",100,249),100,249));
+  // A gap in the middle: not answered until it is filled.
+  cache.put("a.m4s",300,bytes(300,399),5000);
+  assert.equal(cache.get("a.m4s",200,350),null);
+  cache.put("a.m4s",240,bytes(240,309),5000);
+  assert.equal(cache.size,300);
+  assert.ok(same(cache.get("a.m4s",100,399),100,399));
+});
+
+test("range cache: copies in and out, drops a file of another length, and the least used first",()=>{
+  const {core}=load();
+  const cache=core.createRangeCache(300);
+  const source=new Uint8Array(100).fill(7);
+  cache.put("a.m4s",0,source,1000);
+  source.fill(0);
+  const first=cache.get("a.m4s",0,99);
+  assert.ok(first.bytes.every((value)=>value===7));
+  first.bytes.fill(1);
+  assert.ok(cache.get("a.m4s",0,99).bytes.every((value)=>value===7));
+  // The response's buffer is the range itself, not a view of something larger.
+  assert.equal(cache.get("a.m4s",10,19).bytes.buffer.byteLength,10);
+  // The same name with another length is another file.
+  cache.put("a.m4s",0,new Uint8Array(100).fill(9),2000);
+  assert.equal(cache.size,100);
+  assert.equal(cache.get("a.m4s",0,99).total,2000);
+  // Ranges beyond the file, empty ones and ones bigger than the limit are not kept.
+  cache.put("b.m4s",950,new Uint8Array(100),1000);
+  cache.put("c.m4s",0,new Uint8Array(0),1000);
+  cache.put("d.m4s",0,new Uint8Array(301),1000);
+  assert.equal(cache.size,100);
+  // Past the limit, the ranges used least recently go first.
+  cache.put("b.m4s",0,new Uint8Array(100),1000);
+  cache.put("c.m4s",0,new Uint8Array(100),1000);
+  assert.ok(cache.get("a.m4s",0,99));
+  cache.put("d.m4s",0,new Uint8Array(100),1000);
+  assert.equal(cache.size,300);
+  assert.equal(cache.get("b.m4s",0,99),null);
+  assert.ok(cache.get("a.m4s",0,99)&&cache.get("c.m4s",0,99)&&cache.get("d.m4s",0,99));
+  cache.clear();
+  assert.equal(cache.size,0);
+  assert.equal(cache.get("a.m4s",0,99),null);
 });

@@ -3,9 +3,6 @@
 
   const MEDIA_SUFFIX_RE = /\.(?:m4s|mp4|flv)$/i;
   const MEDIA_HOST_RE = /(?:^|\.)(?:bilivideo\.(?:com|cn|net)|akamaized\.net|szbdyd\.com|hdslb\.com|xycdn\.com|mountaintoys\.cn|nexusedgeio\.com|ahdohpiechei\.com)$/i;
-  let livePieceBuffers = 0;
-  let activeAssemblyBytes = 0;
-  let peakAssemblyBytes = 0;
 
   function parseByteRange(value) {
     if (typeof value !== "string") return null;
@@ -52,85 +49,99 @@
     return pieces;
   }
 
-  class PieceBuffer {
-    constructor(expectedLength) {
-      const size = Number(expectedLength);
-      if (!Number.isSafeInteger(size) || size < 0) throw new RangeError("PieceBuffer 长度无效");
-      this.expectedLength = size;
-      this.buffer = new Uint8Array(size);
-      this.validBytes = 0;
-      livePieceBuffers += 1;
-      activeAssemblyBytes += size;
-      peakAssemblyBytes = Math.max(peakAssemblyBytes, activeAssemblyBytes);
-    }
-
-    get complete() { return this.validBytes === this.expectedLength; }
-
-    write(chunk, offset = this.validBytes) {
-      if (!this.buffer) throw new TypeError("PieceBuffer 已释放");
+  function concatChunks(chunks, expectedLength) {
+    const output = new Uint8Array(expectedLength);
+    let offset = 0;
+    for (const chunk of chunks) {
       const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
-      const position = Number(offset);
-      if (!Number.isSafeInteger(position) || position !== this.validBytes || position + bytes.byteLength > this.expectedLength) {
-        throw new RangeError("PieceBuffer 只接受连续字节");
-      }
-      this.buffer.set(bytes, position);
-      this.validBytes += bytes.byteLength;
-      return this.validBytes;
+      if (offset + bytes.byteLength > expectedLength) throw new RangeError("子区间超出目标长度");
+      output.set(bytes, offset);
+      offset += bytes.byteLength;
     }
-
-    copyPrefixFrom(source, byteLength = source?.validBytes) {
-      if (!(source instanceof PieceBuffer) || !source.buffer) throw new TypeError("PieceBuffer 前缀来源无效");
-      const length = Number(byteLength);
-      if (!Number.isSafeInteger(length) || length < 0 || length > source.validBytes || length > this.expectedLength || this.validBytes !== 0) {
-        throw new RangeError("PieceBuffer 前綴長度無效");
-      }
-      if (length) this.write(source.buffer.subarray(0, length));
-      return this.validBytes;
-    }
-
-    finish() {
-      if (!this.buffer || !this.complete) throw new RangeError(`PieceBuffer 未完成：${this.validBytes}/${this.expectedLength}`);
-      const result = this.buffer;
-      this.release();
-      return result;
-    }
-
-    release() {
-      if (!this.buffer) return;
-      activeAssemblyBytes = Math.max(0, activeAssemblyBytes - this.expectedLength);
-      livePieceBuffers = Math.max(0, livePieceBuffers - 1);
-      this.buffer = null;
-      this.validBytes = 0;
-    }
+    if (offset !== expectedLength) throw new RangeError(`子区间长度不符：${offset}/${expectedLength}`);
+    return output;
   }
 
-  function concatChunks(chunks, expectedLength) {
-    if (chunks instanceof PieceBuffer) {
-      if (expectedLength !== undefined && chunks.expectedLength !== expectedLength) throw new RangeError("PieceBuffer 长度不符");
-      return chunks.finish();
+  // The bytes the compatibility mode delivered, kept in memory (native-range-transport.js).
+  // Bilibili's player empties its whole buffer when it seeks to a place it has not buffered,
+  // what lies after the old position included, and then asks for the same bytes again.
+  //
+  // Each file (the key) keeps byte ranges that never overlap: new bytes only fill the gaps,
+  // so 1-4 and then 2-5 are held once. A request is answered only when the ranges hold every
+  // byte of it; otherwise it is downloaded as before. Past the limit, the ranges used least
+  // recently go first. Bytes go in and come out as copies: the caller keeps its own buffer.
+  function createRangeCache(limitBytes) {
+    const limit = Math.max(0, Number(limitBytes) || 0);
+    const files = new Map();
+    let size = 0, clock = 0;
+    function drop(key) {
+      const file = files.get(key);
+      if (!file) return;
+      for (const piece of file.pieces) size -= piece.bytes.byteLength;
+      files.delete(key);
     }
-    if (!Array.isArray(chunks) || chunks.length === 0) throw new RangeError("没有可拼接的数据块");
-    const expected = Number(expectedLength);
-    if (!Number.isSafeInteger(expected) || expected < 0) throw new RangeError("目标长度无效");
-    if (chunks.length === 1) {
-      const only = chunks[0] instanceof Uint8Array ? chunks[0] : new Uint8Array(chunks[0]);
-      if (only.byteLength === expected) return only;
-    }
-    const output = new PieceBuffer(expected);
-    let offset = 0;
-    try {
-      for (const chunk of chunks) {
-        const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
-        if (offset + bytes.byteLength > expected) throw new RangeError("子区间超出目标长度");
-        output.write(bytes, offset);
-        offset += bytes.byteLength;
+    function evict() {
+      while (size > limit) {
+        let oldest = null, owner = null;
+        for (const [key, file] of files) {
+          for (const piece of file.pieces) if (!oldest || piece.used < oldest.used) { oldest = piece; owner = key; }
+        }
+        if (!oldest) return;
+        const file = files.get(owner);
+        file.pieces.splice(file.pieces.indexOf(oldest), 1);
+        size -= oldest.bytes.byteLength;
+        if (!file.pieces.length) files.delete(owner);
       }
-      if (offset !== expected) throw new RangeError(`子区间长度不符：${offset}/${expected}`);
-      return output.finish();
-    } catch (error) {
-      output.release();
-      throw error;
     }
+    return {
+      // The bytes from start to end (both included) and the file's length, or null.
+      get(key, start, end) {
+        const file = files.get(key);
+        if (!file || !(end >= start) || end >= file.total) return null;
+        const output = new Uint8Array(end - start + 1), used = [];
+        let at = start;
+        for (const piece of file.pieces) {
+          if (piece.end < at) continue;
+          if (piece.start > at) return null;
+          const to = Math.min(piece.end, end);
+          output.set(piece.bytes.subarray(at - piece.start, to - piece.start + 1), at - start);
+          used.push(piece);
+          at = to + 1;
+          if (at > end) break;
+        }
+        if (at <= end) return null;
+        clock += 1;
+        for (const piece of used) piece.used = clock;
+        return { bytes: output, total: file.total };
+      },
+      put(key, start, bytes, total) {
+        const end = start + bytes.byteLength - 1;
+        if (!bytes.byteLength || bytes.byteLength > limit || !Number.isSafeInteger(total) || end >= total) return;
+        let file = files.get(key);
+        // Another length is another file: what was kept of the old one is no use.
+        if (file && file.total !== total) { drop(key); file = null; }
+        if (!file) { file = { total, pieces: [] }; files.set(key, file); }
+        clock += 1;
+        const gaps = [];
+        let at = start;
+        for (const piece of file.pieces) {
+          if (piece.end < at) continue;
+          if (piece.start > end) break;
+          if (piece.start > at) gaps.push([at, piece.start - 1]);
+          at = Math.max(at, piece.end + 1);
+          if (at > end) break;
+        }
+        if (at <= end) gaps.push([at, end]);
+        for (const [from, to] of gaps) {
+          file.pieces.push({ start: from, end: to, bytes: bytes.slice(from - start, to - start + 1), used: clock });
+          size += to - from + 1;
+        }
+        file.pieces.sort((a, b) => a.start - b.start);
+        evict();
+      },
+      clear() { files.clear(); size = 0; },
+      get size() { return size; }
+    };
   }
 
   function isBilibiliMediaUrl(value) {
@@ -160,51 +171,73 @@
     const requested = Math.trunc(Number(source.concurrency));
     return {
       enabled: source.enabled !== false,
-      // The live module on live.bilibili.com; the master switch above still rules.
-      liveEnabled: source.liveEnabled !== false,
+      theme: ["light", "dark"].includes(source.theme) ? source.theme : "auto",
+      // The live module on live.bilibili.com; the master switch above still rules. Off unless
+      // switched on: a viewer who never chose keeps Bilibili's own live player.
+      liveEnabled: source.liveEnabled === true,
+      // 剧集加速: episode pages (/bangumi/play/ep… and ss…: anime, films, documentaries, …),
+      // sped up in the compatibility mode only.
+      episodeEnabled: source.episodeEnabled !== false,
+      // 阻止使用国际版: keeps the viewer on Bilibili's domestic site (bilibili-site.js). Off unless
+      // switched on.
+      blockInternational: source.blockInternational === true,
       // "full" replaces Bilibili's playback core; "compat" leaves it in charge and only
       // downloads its media requests.
       takeover: source.takeover === "compat" ? "compat" : "full",
-      // Smart starts from a small, measured route set and keeps one exploration slot.
-      // Existing saved mainland/overseas/custom choices remain untouched.
-      mode: ["mainland", "overseas", "custom", "smart"].includes(source.mode) ? source.mode : "smart",
+      mode: ["overseas", "custom"].includes(source.mode) ? source.mode : "mainland",
       customHosts: (Array.isArray(source.customHosts) ? source.customHosts : [])
         .map(normalizeCdnHost)
         .filter((host, index, all) => host && all.indexOf(host) === index)
         .slice(0, 32),
-      // The round button in the page corner that opens the settings panel, and where the
-      // viewer dragged it: which side, and how far down as a share of the window height.
+      // The round button in the page corner that opens the settings panel.
       floatingButton: source.floatingButton !== false,
       // Where the viewer dragged it, as shares of the window (0 = flush left, 1 = flush
       // right); null when it was never moved.
       floatingButtonLeft: source.floatingButtonLeft != null && Number(source.floatingButtonLeft) >= 0 && Number(source.floatingButtonLeft) <= 1 ? Number(source.floatingButtonLeft) : null,
       floatingButtonTop: source.floatingButtonTop != null && Number(source.floatingButtonTop) >= 0 && Number(source.floatingButtonTop) <= 1 ? Number(source.floatingButtonTop) : null,
-      debugNotices: source.debugNotices === true,
-      errorNotices: source.errorNotices === true,
-      debugCategories: Object.fromEntries(["takeover", "playback", "download", "buffer", "settings", "other"].map(key => [key, source.debugCategories?.[key] !== false])),
+      // The first-run guide to the floating button was answered (settings-panel.js).
+      guideDone: source.guideDone === true,
       concurrency: allowed.includes(requested) ? requested : 8,
-      // 自动线程数: the downloader picks the thread count itself, between 8 and 32, and
-      // `concurrency` above is only what the viewer set by hand. Off unless asked for.
+      // 自动线程数: the downloader picks the thread count itself, between 8 and 64, and
+      // `concurrency` above is only what the viewer set by hand. Off when the value is
+      // missing here; the userscript's stored settings (bridge.js) default it to on.
       autoConcurrency: source.autoConcurrency === true,
       minChunkBytes: 64 * 1024,
       firstByteTimeoutMs: 5500,
       stallTimeoutMs: 4000,
       attemptTimeoutMs: 15000,
       hedgeDelayMs: 900,
-      bufferAheadSeconds: 45
+      // 全接管预缓冲时长: how far ahead the full takeover buffers, one of a few choices.
+      bufferAheadSeconds: [30, 45, 90, 180].includes(Number(source.bufferAheadSeconds)) ? Number(source.bufferAheadSeconds) : 45,
+      // 二级缓冲: what the browser's buffer has no room for waits in memory (native-mse-player.js).
+      // Experimental, off unless switched on.
+      secondaryBuffer: source.secondaryBuffer === true,
+      // 音频加速: switched off, only the video is sped up. The full takeover then fetches the
+      // audio as one piece over one connection; the compatibility mode leaves it to Bilibili.
+      audioAcceleration: source.audioAcceleration !== false,
+      smoothQualitySwitch: source.smoothQualitySwitch !== false,
+      // 自动清晰度的最高档: the best quality 自动 may choose in the full takeover; 0 for no limit.
+      autoQualityMax: [32, 64, 80, 116, 120].includes(Number(source.autoQualityMax)) ? Number(source.autoQualityMax) : 0
     };
   }
 
+  // A speed in bytes a second, as the panels write it: KB/s, MB/s from one megabyte up.
+  function formatSpeed(bps) {
+    const value = Math.max(0, Number(bps) || 0);
+    if (value >= 1048576) return `${(value / 1048576).toFixed(value >= 10 * 1048576 ? 0 : 1)} MB/s`;
+    return `${Math.round(value / 1024)} KB/s`;
+  }
+
   root.__BILI_RANGE_CORE__ = Object.freeze({
-    PieceBuffer,
     concatChunks,
+    createRangeCache,
+    formatSpeed,
     isBilibiliMediaUrl,
     normalizeCdnHost,
     normalizeSettings,
     parseByteRange,
     parseContentRange,
     parseRangeHeader,
-    splitRange,
-    pieceBufferMemory: () => ({ liveBuffers: livePieceBuffers, activeAssemblyBytes, peakAssemblyBytes })
+    splitRange
   });
 })(globalThis);

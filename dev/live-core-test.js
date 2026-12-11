@@ -1,5 +1,5 @@
 "use strict";
-// The live module's logic layer: playinfo parsing, playlist parsing, P2P URL handling
+// The live module's logic layer: playlist parsing, P2P URL handling
 // and the host pool.
 const {test}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
 const SOURCE=path.join(__dirname,"../src");
@@ -27,28 +27,6 @@ test("live URL classification and P2P handling",()=>{
     "https://d1--cn-gotcha204.bilivideo.com/live-bvc/1/live_1_2/3.m4s?a=1"
   );
   assert.equal(live.unwrapProxyUrl(seg),"","ordinary URLs stay untouched");
-});
-
-test("getRoomPlayInfo parsing drops P2P entries and keeps official nodes",()=>{
-  const {live}=load();
-  const payload={data:{playurl_info:{playurl:{stream:[
-    {protocol_name:"http_hls",format:[{format_name:"fmp4",codec:[{codec_name:"avc",current_qn:10000,accept_qn:[10000,400],
-      base_url:"/live-bvc/123/live_1_2/index.m3u8?expires=9",
-      url_info:[
-        {host:"https://d1--ov-gotcha207.bilivideo.com",extra:"&sig=a"},
-        {host:"https://xy0x1x.mcdn.bilivideo.cn:4483",extra:"&sig=b"},
-        {host:"https://d1--ov-gotcha208.bilivideo.com",extra:"&sig=c"}
-      ]}]}]},
-    {protocol_name:"http_stream",format:[{format_name:"flv",codec:[{codec_name:"avc",current_qn:10000,accept_qn:[10000],
-      base_url:"/live-bvc/123/live_1_2.flv?expires=9",
-      url_info:[{host:"https://d1--ov-gotcha07.bilivideo.com",extra:"&sig=d"}]}]}]}
-  ]}}}};
-  const streams=live.parseRoomPlayInfo(payload);
-  assert.equal(streams.length,2);
-  const fmp4=streams.find(s=>s.format==="fmp4");
-  assert.equal(fmp4.qn,10000);
-  assert.deepEqual(Array.from(fmp4.urls,u=>u.host),["https://d1--ov-gotcha207.bilivideo.com","https://d1--ov-gotcha208.bilivideo.com"],"the mcdn P2P entry is dropped");
-  assert.equal(live.parseRoomPlayInfo({}).length,0);
 });
 
 test("live playlist parsing: map, segments, numbers, resolution against the playlist URL",()=>{
@@ -100,4 +78,27 @@ test("the host pool ranks by proof and first-byte time, blocks failures, bans si
   // A success on a previously banned node lifts the ban (the node recovered).
   pool.success("cand-b.bilivideo.com",50,5e6);
   assert.ok(pool.pick(3).includes("cand-b.bilivideo.com"));
+});
+
+test("replay playlists: VOD detection, segment times, the window ahead",()=>{
+  const {live}=load();
+  const vod=[
+    "#EXTM3U","#EXT-X-VERSION:7","#EXT-X-TARGETDURATION:6","#EXT-X-PLAYLIST-TYPE:VOD",
+    '#EXT-X-MAP:URI="h1.m4s"',
+    "#EXTINF:6.0,","0.m4s","#EXTINF:6.0,","1.m4s","#EXTINF:6.0,","2.m4s","#EXTINF:4.5,","3.m4s",
+    "#EXT-X-ENDLIST",""
+  ].join("\n");
+  const url="https://rec.bilivideo.com/live-rec/1/index.m3u8?sign=x";
+  assert.equal(live.isVodPlaylist(vod),true);
+  assert.equal(live.isVodPlaylist("#EXTM3U\n#EXTINF:1,\n5.m4s\n"),false,"a live window is not VOD");
+  assert.equal(live.isVodPlaylist("#EXTM3U\n#EXTINF:1,\n5.ts\n#EXT-X-ENDLIST\n"),true,"an ended playlist is VOD");
+  const parsed=live.parseVodPlaylist(vod,url);
+  assert.equal(parsed.mapUrl,"https://rec.bilivideo.com/live-rec/1/h1.m4s");
+  assert.deepEqual(JSON.parse(JSON.stringify(parsed.segments.map(s=>[s.index,s.start]))),[[0,0],[1,6],[2,12],[3,18]]);
+  assert.equal(parsed.duration,22.5);
+  assert.deepEqual(Array.from(live.segmentsAhead(parsed.segments,0,5,10),s=>s.index),[1],"segments starting within 5 s after the end of segment 0");
+  assert.deepEqual(Array.from(live.segmentsAhead(parsed.segments,0,100,2),s=>s.index),[1,2],"capped by count");
+  assert.equal(live.segmentsAhead(parsed.segments,3,100,10).length,0,"nothing after the last");
+  assert.equal(live.segmentsAhead(parsed.segments,9,100,10).length,0,"an unknown index");
+  assert.equal(live.segmentNumber("42.m4s?key=abc&sign=1"),42,"segmentNumber ignores query strings");
 });

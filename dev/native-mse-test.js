@@ -10,7 +10,7 @@
   const initialResume = initialTimeParam === null ? undefined : true;
   video.currentTime = handoffTime;
   const settings = { enabled: true, mode: "mainland", concurrency: 32, bufferAheadSeconds: 24 };
-  const probe = { active: 0, maxActive: 0, transfers: 0, attemptErrors: [], errors: [], state: null, segments: 0, nativeSourceChanges: 0, nativeErrorLogs: [] };
+  const probe = { active: 0, maxActive: 0, transfers: 0, attemptErrors: [], errors: [], state: null, segments: 0, nativeSourceChanges: 0 };
   const config = await fetch("/config").then((response) => response.json());
   const playinfo = await fetch("/playinfo").then((response) => response.json());
   const render = (extra = {}) => {
@@ -44,7 +44,6 @@
       return event.id;
     },
     onSegment() { probe.segments += 1; },
-    onLog(title, detail) { if (title === "B 站原生播放器报错") probe.nativeErrorLogs.push(String(detail)); },
     onState(state) { probe.state = state; render(); },
     onNativeSourceChange() { probe.nativeSourceChanges += 1; },
     onFatal(error) { probe.errors.push(String(error?.message || error)); render(); }
@@ -70,6 +69,9 @@
     await new Promise((resolve) => setTimeout(resolve, nativeAutoplay ? 20 : 200));
   }
   const beforeSeek = root.__nativeMseTestPlayer.getDebug();
+  // Bilibili's error panel is noted once playback starts; read before a long run can push it
+  // out of the timeline.
+  const errorNoted = beforeSeek.timeline.some((item) => item.what === "Bilibili error overlay" && item.detail.includes("B 站原生内核报错占位"));
   const startupHandoffTime = beforeSeek.sessionStartTime;
   let seekTarget = 0;
   if (!probe.errors.length && Number(video.duration) > 20) {
@@ -85,14 +87,14 @@
   }
   const debug = root.__nativeMseTestPlayer.getDebug();
   // Play the last seconds: the stream has to end and the video has to fire "ended".
-  // The viewer drags the progress bar there while the video plays and does nothing more.
-  // Calling play() again until it moved hid a wait that never ended: near the end the
-  // shorter track can never buffer as far as the media lasts.
   let endTarget = 0;
   let endedFired = false;
   if (!probe.errors.length && Number(video.duration) > 20) {
     video.addEventListener("ended", () => { endedFired = true; }, { once: true });
     video.muted = true;
+    // The viewer drags the progress bar there while the video plays and does nothing more.
+    // Calling play() again until it moved would hide a wait that never ends: near the end
+    // the shorter track can never buffer as far as the media lasts.
     video.play().catch(() => {});
     const playingStartedAt = Date.now();
     while (Date.now() - playingStartedAt < 15000 && (video.paused || video.readyState < 3) && !probe.errors.length) await new Promise((resolve) => setTimeout(resolve, 200));
@@ -143,9 +145,9 @@
     doubleSeek.position = Number(video.currentTime) || 0;
   }
   // Bilibili's own toasts stay visible; its error panel is hidden only while BTR plays and
-  // what it said is in the log.
+  // what it said is in the timeline.
   const shown = (selector) => getComputedStyle(document.querySelector(selector)).display !== "none";
-  const nativeLayers = { toastVisible: shown(".bpx-player-toast-wrap"), errorHiddenWhileActive: !shown(".bpx-player-error-wrap"), errorLogged: probe.nativeErrorLogs.some((detail) => detail.includes("B 站原生内核报错占位")) };
+  const nativeLayers = { toastVisible: shown(".bpx-player-toast-wrap"), errorHiddenWhileActive: !shown(".bpx-player-error-wrap"), errorNoted };
   video.src = "data:video/mp4;base64,";
   video.load();
   await new Promise((resolve) => setTimeout(resolve, 100));
@@ -184,9 +186,7 @@
     nativeSourceChanges: probe.nativeSourceChanges,
     errors: probe.errors
   };
-  output.pass = output.version === "__BTR_VERSION__"
-    && output.architecture === "bilibili-native-ui-progressive-mse-0.8-core"
-    && output.originalUiCount === 1
+  output.pass = output.originalUiCount === 1
     && output.videoCount === 1
     && output.engine === "progressive-mse-0.8-core"
     && output.playbackActivated
@@ -205,7 +205,7 @@
     && output.durationRefusals === 0
     && output.nativeLayers.toastVisible
     && output.nativeLayers.errorHiddenWhileActive
-    && output.nativeLayers.errorLogged
+    && output.nativeLayers.errorNoted
     && output.maxActive <= 32
     && output.maxActive >= 2
     && output.nativeSourceChanges === 1
