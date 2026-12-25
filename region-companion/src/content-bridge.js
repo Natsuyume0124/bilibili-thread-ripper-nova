@@ -6,6 +6,10 @@
   const HEALTH_SET = new Set(["off", "unverified", "healthy", "degraded", "unavailable"]);
   const OWNERSHIP_SET = new Set(["owned", "released", "conflict", "lost", "unknown"]);
 
+  // Why the route is in that state: names from this list only, nothing the worker might add.
+  const REASON_SET = new Set(["transport", "http", "api", "proxy", "awaiting_playurl", "region_backoff", "proxy_ownership_lost",
+    "proxy_control_conflict", "proxy_value_not_owned", "proxy_ownership_unverified", "proxy_configuration_failed", "stale_region_report", "operation_failed"]);
+
   function allowedMessage(data) {
     if (!data || data.channel !== CHANNEL || data.direction !== "page-to-companion") return false;
     if (typeof data.requestId !== "string" || !/^[a-z\d_-]{1,64}$/i.test(data.requestId)) return false;
@@ -28,7 +32,9 @@
     const availability = typeof input?.availability === "boolean"
       ? input.availability
       : Boolean(input?.ok && (regionMode === "off" || activeRegionMode === regionMode));
-    return { regionMode, availability, health, controlOwnership };
+    const reason = REASON_SET.has(input?.reason) ? input.reason : "";
+    const retryAfterMs = Math.min(120000, Math.max(0, Math.round(Number(input?.retryAfterMs)) || 0));
+    return { regionMode, availability, health, controlOwnership, reason, retryAfterMs, direct: input?.direct === true };
   }
 
   const operationType = { get: "btr-region:get", set: "btr-region:set", health: "btr-region:health" };

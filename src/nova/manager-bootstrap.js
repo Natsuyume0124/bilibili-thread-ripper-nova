@@ -1,5 +1,7 @@
 /* NOVA manager-realm preferences and menus */
 ;(() => {
+  // loader.js, just before this file, says whether this frame gets the script at all.
+  if (typeof runsHere === "boolean" && !runsHere) return;
   const managerRoot = globalThis;
   const doc = typeof document !== "undefined" ? document : null;
   if (!doc || typeof doc.addEventListener !== "function") return;
@@ -66,7 +68,7 @@ __BTR_NOVA_COMMAND_MAC_SOURCE__
     ["NOVA: Export current local trace", "export"],
     ["NOVA: Clear current local trace", "clear"]
   ];
-  if (register) {
+  if (register && (typeof topLevelFrame !== "boolean" || topLevelFrame)) {
     for (const [label, command] of commands) {
       try {
         register(label, () => {

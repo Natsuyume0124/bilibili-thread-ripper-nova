@@ -27,6 +27,7 @@ export const STORAGE_PREFIX = "BTR_NOVA_Experimental.";
 const CONSTANTS = {
   __NOVA_VERSION__: NOVA_VERSION,
   __BTR_VERSION__: UPSTREAM_TAG,
+  __NOVA_REPOSITORY__: PUBLIC_REPOSITORY,
   __BTR_STORAGE_PREFIX__: STORAGE_PREFIX
 };
 
@@ -70,7 +71,7 @@ export function buildNovaUserscript() {
     throw new Error("NOVA must not load remote code or configure remote update/connect endpoints");
   }
   if (bundle.includes("BTR_Userscript.")) throw new Error("the bundle still names the plain BTR script's storage");
-  const left = bundle.match(/__(?:NOVA|BTR)_(?:VERSION|CHANNEL|STORAGE_PREFIX|NOVA_COMMAND_MAC_SOURCE)__/);
+  const left = bundle.match(/__(?:NOVA|BTR)_(?:VERSION|CHANNEL|REPOSITORY|STORAGE_PREFIX|NOVA_COMMAND_MAC_SOURCE)__/);
   if (left) throw new Error(`${left[0]} was not filled in`);
   return bundle;
 }

@@ -1,20 +1,79 @@
 import { buildRegionPacScript, normalizeRegionMode } from "./pac.mjs";
-import { createRegionFailureState, getRegionHealth, regionBackoffRemaining, setRegionHealth } from "./health-state.mjs";
+import { clearRegionFailure, createRegionFailureState, getRegionHealth, regionBackoffRemaining, restoreRegionFailureState, setRegionHealth } from "./health-state.mjs";
 
 const STORAGE_KEY = "btrRegionMode";
 const REASON_CODES = new Set(["transport", "http", "api", "proxy"]);
-const REGION_FAILURES = createRegionFailureState();
+// Chrome ends this worker after about 30 idle seconds, and the next event starts a new one. What
+// it knew is kept here for as long as the browser runs.
+const SESSION_KEY = "btrRegionState";
+const OWNERSHIP = new Set(["owned", "released", "conflict", "lost", "unknown"]);
+// How long Chrome leaves a proxy that failed out of use, connecting directly meanwhile.
+const DIRECT_MS = 5 * 60 * 1000;
+let REGION_FAILURES = createRegionFailureState();
 
 let activeMode = "off";
 let requestedMode = "off";
 let reason = "";
 let controlOwnership = "released";
+// Until when requests to the two hosts may be going out without the proxy.
+let directUntil = 0;
+let hydrated = false;
+let saved = "";
 let modeQueue = Promise.resolve();
 
-function enqueueModeChange(task) {
-  const pending = modeQueue.then(task, task);
+// Everything that reads or changes the state above runs here, one at a time.
+function enqueue(task) {
+  const pending = modeQueue.then(async () => {
+    await hydrate();
+    try { return await task(); }
+    finally { await saveState(); }
+  });
   modeQueue = pending.catch(() => {});
   return pending;
+}
+
+const stateText = () => JSON.stringify({ activeMode, requestedMode, reason, controlOwnership, directUntil, failures: REGION_FAILURES });
+
+function saveState() {
+  const next = stateText();
+  if (next === saved || !chrome.storage.session) return Promise.resolve();
+  saved = next;
+  return chromeCall((done) => chrome.storage.session.set({ [SESSION_KEY]: next }, done)).catch(() => { saved = ""; });
+}
+
+function readState() {
+  return new Promise((resolve) => {
+    if (!chrome.storage.session) { resolve(null); return; }
+    chrome.storage.session.get(SESSION_KEY, (items) => {
+      if (chrome.runtime.lastError) { resolve(null); return; }
+      try { resolve(JSON.parse(items?.[SESSION_KEY] || "null")); }
+      catch (_error) { resolve(null); }
+    });
+  });
+}
+
+async function hydrate() {
+  if (hydrated) return;
+  const stored = await readState();
+  if (stored && typeof stored === "object") {
+    activeMode = normalizeRegionMode(stored.activeMode) || "off";
+    requestedMode = normalizeRegionMode(stored.requestedMode) || "off";
+    reason = typeof stored.reason === "string" ? stored.reason : "";
+    controlOwnership = OWNERSHIP.has(stored.controlOwnership) ? stored.controlOwnership : "unknown";
+    directUntil = Number.isFinite(stored.directUntil) ? stored.directUntil : 0;
+    REGION_FAILURES = restoreRegionFailureState(stored.failures);
+    saved = stateText();
+  } else {
+    // The browser or the extension has just started. Chrome keeps the PAC over both.
+    requestedMode = await readMode();
+    const state = requestedMode === "off" ? null : await getProxyState().catch(() => null);
+    if (isOwnedProxyState(state) && regionPacMode(state.value) === requestedMode) {
+      activeMode = requestedMode;
+      controlOwnership = "owned";
+      reason = "awaiting_playurl";
+    }
+  }
+  hydrated = true;
 }
 
 function chromeCall(call) {
@@ -82,6 +141,7 @@ function recordSuccess(mode) {
   if (!mode || mode === "off") return;
   setRegionHealth(REGION_FAILURES, mode, "healthy");
   reason = "";
+  // Not directUntil: a video can play over a direct connection as well.
 }
 
 function makeStatus(ok, failureReason = "") {
@@ -101,6 +161,7 @@ function makeStatus(ok, failureReason = "") {
     health: selectedHealth,
     reason: failureReason || reason,
     retryAfterMs: regionBackoffRemaining(REGION_FAILURES, selected),
+    direct: activeMode !== "off" && directUntil > Date.now(),
     dependency: selected === "off" ? "none" : "external-proxy"
   };
 }
@@ -114,7 +175,9 @@ function senderIsBilibili(sender) {
   }
 }
 
-async function applyMode(mode, persist = true) {
+// chosen: someone picked this mode in the panel. That is tried at once and gets a clean record;
+// only the restores that happen by themselves wait out the back-off.
+async function applyMode(mode, { persist = true, chosen = false } = {}) {
   const next = normalizeRegionMode(mode);
   if (!next) return makeStatus(false, "invalid_mode");
   requestedMode = next;
@@ -138,12 +201,14 @@ async function applyMode(mode, persist = true) {
         controlOwnership = "released";
       }
       activeMode = "off";
+      directUntil = 0;
       if (controlOwnership !== "lost") reason = "";
       if (persist) await saveMode("off");
       return makeStatus(controlOwnership !== "lost", controlOwnership === "lost" ? "proxy_ownership_lost" : "");
     }
 
-    if (regionBackoffRemaining(REGION_FAILURES, next) > 0) {
+    if (chosen) clearRegionFailure(REGION_FAILURES, next);
+    else if (regionBackoffRemaining(REGION_FAILURES, next) > 0) {
       return makeStatus(next === activeMode, "region_backoff");
     }
 
@@ -177,6 +242,8 @@ async function applyMode(mode, persist = true) {
     }
 
     await setProxy(next);
+    // Chrome forgets which proxies failed when the setting changes.
+    directUntil = 0;
     const verified = await getProxyState();
     if (!isOwnedProxyState(verified) || regionPacMode(verified.value) !== next) {
       activeMode = "off";
@@ -216,7 +283,7 @@ async function getStatus() {
     reason = "";
     // A worker restart may leave a precisely identifiable PAC behind. It is safe to
     // release that value, but not an arbitrary profile proxy configuration.
-    const status = await applyMode("off", false);
+    const status = await applyMode("off", { persist: false });
     if (status.controlOwnership === "lost") {
       return { ...status, ok: true, availability: true, health: "off", reason: "" };
     }
@@ -228,23 +295,25 @@ async function getStatus() {
 function handleMessage(message) {
   if (!message || typeof message !== "object") return Promise.resolve(makeStatus(false, "invalid_message"));
   if (message.type === "btr-region:get") {
-    return enqueueModeChange(async () => {
-      const saved = await readMode();
-      if (saved !== activeMode) return applyMode(saved, false);
+    return enqueue(async () => {
+      const mode = await readMode();
+      if (mode !== activeMode) return applyMode(mode, { persist: false });
       return getStatus();
     });
   }
   if (message.type === "btr-region:set") {
-    return enqueueModeChange(() => applyMode(message.regionMode));
+    return enqueue(() => applyMode(message.regionMode, { chosen: true }));
   }
   if (message.type === "btr-region:health") {
     const mode = normalizeRegionMode(message.regionMode);
     const report = message.health;
-    if (!mode || mode === "off" || mode !== activeMode || mode !== requestedMode
-      || !["healthy", "degraded"].includes(report)) return Promise.resolve(makeStatus(false, "stale_region_report"));
-    if (report === "healthy") recordSuccess(mode);
-    else recordFailure(mode, "api");
-    return Promise.resolve(makeStatus(true));
+    return enqueue(() => {
+      if (!mode || mode === "off" || mode !== activeMode || mode !== requestedMode
+        || !["healthy", "degraded"].includes(report)) return makeStatus(false, "stale_region_report");
+      if (report === "healthy") recordSuccess(mode);
+      else recordFailure(mode, "api");
+      return makeStatus(true);
+    });
   }
   return Promise.resolve(makeStatus(false, "unknown_operation"));
 }
@@ -258,31 +327,42 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
-chrome.proxy.onProxyError.addListener(() => {
-  recordFailure(activeMode, "proxy");
+chrome.proxy.onProxyError.addListener((details) => {
+  enqueue(() => {
+    if (activeMode === "off") return;
+    recordFailure(activeMode, "proxy");
+    // Not fatal: Chrome made the request without the proxy, as the PAC's DIRECT allows.
+    if (details?.fatal === false) directUntil = Date.now() + DIRECT_MS;
+  }).catch(() => {});
 });
 
-chrome.proxy.settings.onChange.addListener((details) => {
+chrome.proxy.settings.onChange.addListener(() => enqueue(async () => {
   if (requestedMode === "off") return;
-  const state = details || {};
+  // The setting as it is by now; the event may be about one already replaced.
+  const state = await getProxyState();
   if (!isOwnedProxyState(state) || regionPacMode(state.value) !== requestedMode) {
-    const wasActive = activeMode !== "off";
+    // Several events may follow one takeover; the first has already set the mode to off.
+    const wasOurs = activeMode !== "off" || controlOwnership === "lost";
     activeMode = "off";
-    controlOwnership = wasActive ? "lost" : "conflict";
+    controlOwnership = wasOurs ? "lost" : "conflict";
     setRegionHealth(REGION_FAILURES, requestedMode, "unavailable");
     reason = "proxy_ownership_lost";
   }
-});
+}).catch(() => {}));
 
-async function restoreSavedMode() {
-  const saved = await readMode();
-  if (saved !== "off") await enqueueModeChange(() => applyMode(saved, false));
+function restoreSavedMode() {
+  return enqueue(async () => {
+    const mode = await readMode();
+    if (mode !== "off") await applyMode(mode, { persist: false });
+  });
 }
 
 chrome.runtime.onInstalled.addListener((details) => {
   if (details.reason === "install") {
-    saveMode("off").catch(() => {});
-    activeMode = "off";
+    enqueue(async () => {
+      activeMode = requestedMode = "off";
+      await saveMode("off");
+    }).catch(() => {});
   } else {
     restoreSavedMode().catch(() => {});
   }

@@ -39,7 +39,8 @@
   };
   const MAX_CUSTOM_HOSTS = 32;
   const HOST_GROUPS = [["大陆节点", cdn.MAINLAND_HOSTS], ["海外节点", cdn.OVERSEAS_HOSTS]];
-  const PROJECT_URL = "https://github.com/MrTangLuyao/Bilibili-thread-ripper";
+  const PROJECT_URL = "__NOVA_REPOSITORY__";
+  const UPSTREAM_URL = "https://github.com/MrTangLuyao/Bilibili-thread-ripper";
   // GitHub's mark.
   const GITHUB_ICON = `<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path></svg>`;
   // The script's own icon, icons/icon-128.png (dev/userscript-test.js checks the two stay the same).
@@ -120,7 +121,8 @@
             <h1>线程撕裂者</h1>
             <span class="version">v__NOVA_VERSION__ · BTR __BTR_VERSION__</span>
           </div>
-          <a id="github-link" class="github-link" href="${PROJECT_URL}" target="_blank" rel="noopener noreferrer" title="在 GitHub 上查看项目" aria-label="在 GitHub 上查看项目">${GITHUB_ICON}</a>
+          <a id="github-link" class="github-link" href="${PROJECT_URL}" target="_blank" rel="noopener noreferrer" title="在 GitHub 上查看 NOVA" aria-label="在 GitHub 上查看 NOVA">${GITHUB_ICON}</a>
+          <a id="upstream-link" class="upstream-link" href="${UPSTREAM_URL}" target="_blank" rel="noopener noreferrer" title="NOVA 改自 MrTangLuyao 的 Bilibili 线程撕裂者">原版</a>
           <button id="theme" class="theme-toggle" type="button" data-value="auto">${THEME_ICONS}</button>
         </div>
         <label class="switch" title="启用或停用">
@@ -291,6 +293,9 @@
     .also-running { margin: -10px 0 14px; padding: 8px 10px; border-radius: 8px; background: rgba(245, 179, 1, .16); color: var(--text); font-size: 12px; line-height: 1.55; }
     .title { display: flex; align-items: center; gap: 8px; min-width: 0; }
     .github-link, .theme-toggle { display: grid; flex: none; place-items: center; width: 26px; height: 26px; border-radius: 6px; color: var(--muted); transition: color 160ms ease, background 160ms ease; }
+    .upstream-link { flex: none; color: var(--muted); font-size: 11px; text-decoration: none; }
+    .upstream-link:hover { color: var(--text); text-decoration: underline; }
+    .upstream-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     .github-link:hover, .theme-toggle:hover { color: var(--text); background: var(--hover); }
     .github-link:focus-visible, .theme-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     .github-link svg, .theme-toggle svg { width: 18px; height: 18px; }
@@ -472,6 +477,8 @@
   // localStorage (#26). It is now in the stored settings (the script manager's, shared by all
   // subdomains), with a cookie on .bilibili.com for when those fall back to localStorage. Both
   // reach every subdomain, so 恢复默认设置 can take the record back everywhere.
+  // Every request to Bilibili carries such a cookie, so where the manager keeps the settings
+  // none is written, and one an earlier version left is cleared once they hold its answer.
   // The desktop client is one site, and it brings its cookies back by itself each time it
   // starts: there a cookie has nothing to do and could not be cleared.
   const GUIDE_COOKIE = "BTR.guideDone";
@@ -481,10 +488,20 @@
   }
   function guideMarked() {
     if (hostApp) return false;
+    if (answeredHere) return true;
     try { return document.cookie.split("; ").includes(`${GUIDE_COOKIE}=1`); } catch (_error) { return false; }
   }
-  const markGuide = () => writeGuideCookie("1", 315360000);
-  const forgetGuide = () => writeGuideCookie("", 0);
+  const managerKeepsSettings = document.documentElement?.hasAttribute("data-btr-userscript-storage") === true;
+  // Answered on this page, until the manager's settings say so too.
+  let answeredHere = false;
+  const markGuide = () => {
+    if (managerKeepsSettings) answeredHere = true;
+    else writeGuideCookie("1", 315360000);
+  };
+  const forgetGuide = () => {
+    answeredHere = false;
+    writeGuideCookie("", 0);
+  };
 
   let current = null;
   // bridge.js sends the stored settings when they load or change, and the page its stats.
@@ -531,6 +548,8 @@
       now: performance.now(),
       btr: read("btr", () => ({
         version: "__BTR_VERSION__",
+        nova: "__NOVA_VERSION__",
+        region: typeof __btrRegionControl !== "undefined" && __btrRegionControl?.connected() ? __btrRegionControl.mode() : "",
         channel: SCRIPT_CHANNEL,
         otherBuild: ["stable", "canary"].includes(otherScript()) ? otherScript() : "",
         scriptManager: document.documentElement?.getAttribute("data-btr-userscript-manager") || "",
@@ -1295,7 +1314,8 @@
       topRatio = ratio(settings?.floatingButtonTop);
       if (settings?.guideDone === true) {
         guideAnswered = true;
-        markGuide();
+        if (!managerKeepsSettings) markGuide();
+        else if (guideMarked()) forgetGuide();
         hideGuide();
       } else if (guideMarked()) {
         // Answered on another subdomain or before the stored settings could take it.

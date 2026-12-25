@@ -4245,7 +4245,6 @@ var __btrNovaTransportBridge = null;
 function createRegionControl(options = {}) {
   const root = options.root || globalThis;
   const CHANNEL = "__BTR_REGION_CONTROL_V1__";
-  const STATS_CHANNEL = "__BILI_RANGE_ACCELERATOR_V1__";
   const MODES = ["off", "hkmt", "mainland"];
   const HEALTH = new Set(["off", "unverified", "healthy", "degraded", "unavailable"]);
   const OWNERSHIP = new Set(["owned", "released", "conflict", "lost", "unknown"]);
@@ -4262,6 +4261,8 @@ function createRegionControl(options = {}) {
   let generation = 0;
   let refreshId = 0;
   let reported = "";
+  // A report the Companion turned down is not repeated before this time.
+  let reportAfter = 0;
   let reloading = false;
 
   function active(mode) {
@@ -4271,12 +4272,16 @@ function createRegionControl(options = {}) {
 
   async function report(health) {
     const mode = status?.regionMode;
-    if (!active(mode) || reported === health || !["healthy", "degraded"].includes(health)) return;
+    if (!active(mode) || reported === health || Date.now() < reportAfter || !["healthy", "degraded"].includes(health)) return;
     const token = generation;
     reported = health;
     const answer = await request("health", mode, health);
     if (token !== generation || reported !== health || !active(mode)) return;
-    if (!answer || answer.regionMode !== mode) { reported = ""; return; }
+    if (!answer || answer.regionMode !== mode) {
+      reported = "";
+      reportAfter = Date.now() + 30000;
+      return;
+    }
     status = answer;
     notify();
   }
@@ -4286,7 +4291,11 @@ function createRegionControl(options = {}) {
       regionMode: MODES.includes(input?.regionMode) ? input.regionMode : "off",
       availability: input?.availability === true,
       health: HEALTH.has(input?.health) ? input.health : "unavailable",
-      controlOwnership: OWNERSHIP.has(input?.controlOwnership) ? input.controlOwnership : "unknown"
+      controlOwnership: OWNERSHIP.has(input?.controlOwnership) ? input.controlOwnership : "unknown",
+      // From here on, unknown to a Companion before 2026.12.25.
+      reason: typeof input?.reason === "string" ? input.reason : "",
+      retryAfterMs: Math.min(120000, Math.max(0, Number(input?.retryAfterMs) || 0)),
+      direct: input?.direct === true
     });
   }
 
@@ -4324,14 +4333,9 @@ function createRegionControl(options = {}) {
       if (!answer) return;
       pending.delete(data.requestId);
       answer(normalize(data.status));
-      return;
     }
-    // For episodes, only advancing media time confirms playback. A native core
-    // can report ready before it has shown the first frame.
-    if (data?.channel === STATS_CHANNEL && data.type === "stats" && data.payload?.playerState === "ready"
-      && !/\/bangumi\/play\//i.test(root.location.pathname)) {
-      report("healthy");
-    }
+    // Whether the route works is reported by playback-start.js, from an episode whose picture
+    // advances. An ordinary video says nothing about it: it plays without any region.
   });
 
   async function refresh() {
@@ -4352,6 +4356,7 @@ function createRegionControl(options = {}) {
     generation++;
     refreshId++;
     reported = "";
+    reportAfter = 0;
     const before = status?.regionMode || "off";
     choosing = mode;
     note = "";
@@ -4373,7 +4378,7 @@ function createRegionControl(options = {}) {
       && answer.controlOwnership === (mode === "off" ? "released" : "owned");
     if (!applied) {
       note = answer.controlOwnership === "conflict"
-        ? "另一個擴充功能或管理政策控制著瀏覽器的代理設定，無法切換。"
+        ? `無法切換到${NAMES[mode]}：另一個擴充功能或管理政策控制著瀏覽器的代理設定。`
         : `無法切換到${NAMES[mode]}。`;
       notify();
       return false;
@@ -4387,19 +4392,37 @@ function createRegionControl(options = {}) {
     return true;
   }
 
-  const HEALTH_NAMES = { off: "關閉", unverified: "尚未驗證", healthy: "正常", degraded: "不穩定，暫時退避", unavailable: "無法使用" };
+  const HEALTH_NAMES = { off: "關閉", unverified: "尚未驗證", healthy: "正常", degraded: "不穩定", unavailable: "無法使用" };
+  const REASONS = {
+    proxy_control_conflict: "另一個擴充功能或管理政策控制著瀏覽器的代理設定。",
+    proxy_ownership_lost: "代理設定已被其他擴充功能接管。",
+    proxy_value_not_owned: "瀏覽器裡的代理設定不是 Companion 目前的規則，請在擴充功能頁面重新載入 Companion。",
+    proxy_ownership_unverified: "瀏覽器沒有採用 Companion 的代理設定。",
+    proxy_configuration_failed: "瀏覽器拒絕了代理設定。"
+  };
 
   function describe() {
     if (choosing) return `正在切換到${NAMES[choosing]}…`;
     if (!status) return "";
     const lines = [];
     if (status.regionMode === "off") {
-      lines.push(status.controlOwnership === "lost" ? "關閉 · 代理設定已被其他擴充功能接管" : "關閉 · B 站連線不經過代理");
+      lines.push(status.reason === "proxy_value_not_owned" ? `關閉 · ${REASONS.proxy_value_not_owned}`
+        : status.controlOwnership === "lost" ? "關閉 · 代理設定已被其他擴充功能接管"
+        : status.controlOwnership === "conflict" ? "關閉 · 另一個擴充功能或管理政策控制著代理設定"
+        : "關閉 · B 站連線不經過地區代理");
+      if (status.availability !== true && REASONS[status.reason] && !["lost", "conflict"].includes(status.controlOwnership)) lines.push(REASONS[status.reason]);
     } else if (status.availability) {
-      lines.push(`${NAMES[status.regionMode]} · 代理已接管 · 路由：${HEALTH_NAMES[status.health] || "尚未驗證"}`);
-      lines.push("www／api.bilibili.com 的連線經過第三方代理。");
+      const name = NAMES[status.regionMode];
+      if (status.direct || status.health === "degraded") {
+        lines.push(`${name} · 代理已設定 · 路由：${HEALTH_NAMES[status.health] || "尚未驗證"}`);
+        lines.push("代理目前連不上，連到 B 站的連線可能是直連，地區解鎖不一定有效。");
+      } else {
+        lines.push(`${name} · 代理已接管 · 路由：${HEALTH_NAMES[status.health] || "尚未驗證"}`);
+        lines.push("www／api.bilibili.com 的連線經過第三方代理。");
+      }
     } else {
       lines.push(`${NAMES[status.regionMode]} · 無法使用（${HEALTH_NAMES[status.health] || "無法使用"}）`);
+      if (REASONS[status.reason]) lines.push(REASONS[status.reason]);
     }
     if (note) lines.push(note);
     return lines.join("\n");
@@ -7803,6 +7826,10 @@ var __btrRegionControl = null;
     const viewport = text(env?.viewport);
     return pairs([
       ["btr", btr ? `${word(btr.version)} ${word(btr.channel)} (${word(btr.host)})` : "n/a"],
+      ["nova", word(btr?.nova)],
+      ["engine used", word(c.video?.actualTakeover)],
+      // The mode's name; "none" without a Region Companion.
+      ["region", btr ? ["off", "hkmt", "mainland"].includes(btr.region) ? btr.region : "none" : "n/a"],
       ["other build", btr ? other ? `${other} (enabled, not running)` : "none" : "n/a"],
       ["manager", btr ? manager || (btr.host === "desktop" ? "none" : "n/a") : "n/a"],
       ["browser", sentence(env?.userAgent, 400) || "n/a"],
@@ -8210,7 +8237,8 @@ var __btrRegionControl = null;
   };
   const MAX_CUSTOM_HOSTS = 32;
   const HOST_GROUPS = [["大陆节点", cdn.MAINLAND_HOSTS], ["海外节点", cdn.OVERSEAS_HOSTS]];
-  const PROJECT_URL = "https://github.com/MrTangLuyao/Bilibili-thread-ripper";
+  const PROJECT_URL = "https://github.com/Natsuyume0124/bilibili-thread-ripper-nova";
+  const UPSTREAM_URL = "https://github.com/MrTangLuyao/Bilibili-thread-ripper";
   // GitHub's mark.
   const GITHUB_ICON = `<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path></svg>`;
   // The script's own icon, icons/icon-128.png (dev/userscript-test.js checks the two stay the same).
@@ -8291,7 +8319,8 @@ var __btrRegionControl = null;
             <h1>线程撕裂者</h1>
             <span class="version">v0.9.0-experimental · BTR 2026.12.9.1</span>
           </div>
-          <a id="github-link" class="github-link" href="${PROJECT_URL}" target="_blank" rel="noopener noreferrer" title="在 GitHub 上查看项目" aria-label="在 GitHub 上查看项目">${GITHUB_ICON}</a>
+          <a id="github-link" class="github-link" href="${PROJECT_URL}" target="_blank" rel="noopener noreferrer" title="在 GitHub 上查看 NOVA" aria-label="在 GitHub 上查看 NOVA">${GITHUB_ICON}</a>
+          <a id="upstream-link" class="upstream-link" href="${UPSTREAM_URL}" target="_blank" rel="noopener noreferrer" title="NOVA 改自 MrTangLuyao 的 Bilibili 线程撕裂者">原版</a>
           <button id="theme" class="theme-toggle" type="button" data-value="auto">${THEME_ICONS}</button>
         </div>
         <label class="switch" title="启用或停用">
@@ -8462,6 +8491,9 @@ var __btrRegionControl = null;
     .also-running { margin: -10px 0 14px; padding: 8px 10px; border-radius: 8px; background: rgba(245, 179, 1, .16); color: var(--text); font-size: 12px; line-height: 1.55; }
     .title { display: flex; align-items: center; gap: 8px; min-width: 0; }
     .github-link, .theme-toggle { display: grid; flex: none; place-items: center; width: 26px; height: 26px; border-radius: 6px; color: var(--muted); transition: color 160ms ease, background 160ms ease; }
+    .upstream-link { flex: none; color: var(--muted); font-size: 11px; text-decoration: none; }
+    .upstream-link:hover { color: var(--text); text-decoration: underline; }
+    .upstream-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     .github-link:hover, .theme-toggle:hover { color: var(--text); background: var(--hover); }
     .github-link:focus-visible, .theme-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     .github-link svg, .theme-toggle svg { width: 18px; height: 18px; }
@@ -8643,6 +8675,8 @@ var __btrRegionControl = null;
   // localStorage (#26). It is now in the stored settings (the script manager's, shared by all
   // subdomains), with a cookie on .bilibili.com for when those fall back to localStorage. Both
   // reach every subdomain, so 恢复默认设置 can take the record back everywhere.
+  // Every request to Bilibili carries such a cookie, so where the manager keeps the settings
+  // none is written, and one an earlier version left is cleared once they hold its answer.
   // The desktop client is one site, and it brings its cookies back by itself each time it
   // starts: there a cookie has nothing to do and could not be cleared.
   const GUIDE_COOKIE = "BTR.guideDone";
@@ -8652,10 +8686,20 @@ var __btrRegionControl = null;
   }
   function guideMarked() {
     if (hostApp) return false;
+    if (answeredHere) return true;
     try { return document.cookie.split("; ").includes(`${GUIDE_COOKIE}=1`); } catch (_error) { return false; }
   }
-  const markGuide = () => writeGuideCookie("1", 315360000);
-  const forgetGuide = () => writeGuideCookie("", 0);
+  const managerKeepsSettings = document.documentElement?.hasAttribute("data-btr-userscript-storage") === true;
+  // Answered on this page, until the manager's settings say so too.
+  let answeredHere = false;
+  const markGuide = () => {
+    if (managerKeepsSettings) answeredHere = true;
+    else writeGuideCookie("1", 315360000);
+  };
+  const forgetGuide = () => {
+    answeredHere = false;
+    writeGuideCookie("", 0);
+  };
 
   let current = null;
   // bridge.js sends the stored settings when they load or change, and the page its stats.
@@ -8702,6 +8746,8 @@ var __btrRegionControl = null;
       now: performance.now(),
       btr: read("btr", () => ({
         version: "2026.12.9.1",
+        nova: "0.9.0-experimental",
+        region: typeof __btrRegionControl !== "undefined" && __btrRegionControl?.connected() ? __btrRegionControl.mode() : "",
         channel: SCRIPT_CHANNEL,
         otherBuild: ["stable", "canary"].includes(otherScript()) ? otherScript() : "",
         scriptManager: document.documentElement?.getAttribute("data-btr-userscript-manager") || "",
@@ -9466,7 +9512,8 @@ var __btrRegionControl = null;
       topRatio = ratio(settings?.floatingButtonTop);
       if (settings?.guideDone === true) {
         guideAnswered = true;
-        markGuide();
+        if (!managerKeepsSettings) markGuide();
+        else if (guideMarked()) forgetGuide();
         hideGuide();
       } else if (guideMarked()) {
         // Answered on another subdomain or before the stored settings could take it.
@@ -9872,6 +9919,14 @@ var __btrRegionControl = null;
   let autoRetakeRoute = "";
   let autoRetakeCount = 0;
   let autoRetakeAt = 0;
+  // The route whose playback here failed for good, in case the network was the reason: the
+  // video is taken over again once it is back. failedRoute alone does not say that, since it
+  // also stands for episodes that can never be taken over.
+  let networkFailureRoute = "";
+  let onlineRetakeAt = -Infinity;
+  const ONLINE_RETAKE_GAP_MS = 30000;
+  // Since when a route has been waiting for Bilibili's player to appear.
+  let containerWait = { route: "", at: 0 };
   let transferSequence = 1;
   const transfers = new Map();
   // Every download since the page loaded, for the diagnostic copy: per kind, why the cancelled
@@ -10016,8 +10071,11 @@ var __btrRegionControl = null;
 
   // A failed download used to leave the video on Bilibili's own connection until the page
   // changed. Most such failures are one slow CDN reply, so the takeover is tried again a few
-  // times with a growing pause.
-  function scheduleAutoRetake(route) {
+  // times with a growing pause. Without a network none of them is spent: the online event
+  // starts them again.
+  const offline = () => root.navigator?.onLine === false;
+  function scheduleAutoRetake(route, notBefore = 0) {
+    if (offline()) return;
     const now = Date.now();
     if (autoRetakeRoute !== route || now - autoRetakeAt > 120000) {
       autoRetakeRoute = route;
@@ -10030,11 +10088,22 @@ var __btrRegionControl = null;
     clearTimeout(autoRetakeTimer);
     autoRetakeTimer = setTimeout(() => {
       autoRetakeTimer = null;
-      if (!settings.enabled || player || failedRoute !== route || routeIdentity()?.key !== route) return;
+      if (offline() || !settings.enabled || player || failedRoute !== route || routeIdentity()?.key !== route) return;
       remember("retake", `attempt ${attempt}`, "warn");
       failedRoute = "";
       restartPlayer(true);
-    }, 4000 * (2 ** (attempt - 1)));
+    }, Math.max(4000 * (2 ** (attempt - 1)), notBefore - now));
+  }
+
+  function retakeOnline() {
+    if (player || !settings.enabled || !networkFailureRoute || autoRetakeTimer
+      || failedRoute !== networkFailureRoute || routeIdentity()?.key !== networkFailureRoute) return;
+    remember("network is back", "", "debug");
+    autoRetakeCount = 0;
+    // A connection that comes and goes must not start the video over every few seconds.
+    const notBefore = onlineRetakeAt + ONLINE_RETAKE_GAP_MS;
+    onlineRetakeAt = Math.max(Date.now(), notBefore);
+    scheduleAutoRetake(networkFailureRoute, notBefore);
   }
 
   function transferSpeed(item, now) {
@@ -11599,6 +11668,7 @@ var __btrRegionControl = null;
       clearTakeoverFailure();
       stats.lastError = "";
     }
+    if (networkFailureRoute !== route) networkFailureRoute = "";
     if (!player && failedRoute === route) return;
     if (player && playerRoute === route && playerContainer?.isConnected && player.video?.isConnected) return;
     if (startingRoute === route) return;
@@ -11620,10 +11690,13 @@ var __btrRegionControl = null;
     } else {
       nativeCoreWait = null;
     }
-    if (!container) {
+    if (container) containerWait = { route: "", at: 0 };
+    else {
       stats.playerState = stats.takeoverError?.route === route ? "error" : "waiting";
       schedulePublish();
-      restartTimer = setTimeout(startPlayer, 350);
+      // Usually it appears within moments, and every wait here is a wait for the video.
+      if (containerWait.route !== route) containerWait = { route, at: Date.now() };
+      restartTimer = setTimeout(startPlayer, Date.now() - containerWait.at < 5000 ? 100 : 350);
       return;
     }
     // Where the compatibility mode cannot hold Bilibili's core, an episode is left to
@@ -11654,8 +11727,12 @@ var __btrRegionControl = null;
       routeRequestController?.abort();
       const controller = new AbortController();
       routeRequestController = controller;
-      const novaManifestTimer = novaMainland
-        ? setTimeout(() => controller.abort(new DOMException("播放清单请求超时", "TimeoutError")), playinfoRetry.route === route ? 9000 : 4800) : null;
+      // An answer that never comes must not keep the video from being taken over. The time is
+      // for two requests in a row, long enough for a slow route that works. A mainland episode
+      // gets less, so that both its tries end before playback-start.js reloads the page.
+      const retrying = playinfoRetry.route === route;
+      const manifestTimer = setTimeout(() => controller.abort(new DOMException("播放清单请求超时", "TimeoutError")),
+        novaMainland ? (retrying ? 9000 : 4800) : retrying ? 20000 : 12000);
       stats.playerState = "waiting";
       schedulePublish();
       try {
@@ -11671,7 +11748,7 @@ var __btrRegionControl = null;
         }
         return;
       } finally {
-        clearTimeout(novaManifestTimer);
+        clearTimeout(manifestTimer);
         if (routeRequestController === controller && startingRoute === route) startingRoute = "";
         if (routeRequestController === controller) routeRequestController = null;
       }
@@ -11777,6 +11854,7 @@ var __btrRegionControl = null;
           if (lifecycle !== playerLifecycle) return;
           remember("playback failed", error?.message || error, "error");
           failedRoute = route;
+          networkFailureRoute = route;
           recordTakeoverFailure(route, "mse", error, true);
           setTimeout(() => {
             if (lifecycle === playerLifecycle && player && playerRoute === route && stats.playerState === "error") {
@@ -11794,6 +11872,7 @@ var __btrRegionControl = null;
         return;
       }
       player = nextPlayer;
+      networkFailureRoute = "";
       remember("took over", `${route}${nextPlayer.nativeTransport ? " (compat)" : ""}`);
       stats.architecture = nextPlayer.nativeTransport ? "native-player-range-transport" : FULL_ARCHITECTURE;
       playerRoute = route;
@@ -11820,7 +11899,9 @@ var __btrRegionControl = null;
   function restartPlayer(force = false) {
     clearTimeout(restartTimer);
     const identity = routeIdentity();
-    if (!force && identity?.epId && startingRoute === identity.key && __btrRegionControl?.active("mainland")) return;
+    // Bilibili rewrites the address several times while its page loads. The video it names is
+    // the one already being asked for, so that request goes on.
+    if (!force && startingRoute && identity?.key === startingRoute) return;
     if (!force && player && identity?.key === playerRoute && playerContainer?.isConnected && player.video?.isConnected) return;
     routeGeneration += 1;
     routeRequestController?.abort();
@@ -11851,7 +11932,11 @@ var __btrRegionControl = null;
       // 剧集加速 only matters on an episode page; elsewhere the video playing is left alone.
       const episodeSwitched = previous.episodeEnabled !== settings.episodeEnabled && Boolean(routeIdentity()?.epId);
       if (!settings.enabled || (episodeSwitched && settings.episodeEnabled === false)) {
-        if (routeIdentity()?.epId) { routeGeneration++; routeRequestController?.abort(); startingRoute = ""; }
+        routeGeneration += 1;
+        routeRequestController?.abort();
+        routeRequestController = null;
+        startingRoute = "";
+        networkFailureRoute = "";
         clearTakeoverFailure();
         stats.lastError = "";
         stopPlayer(true);
@@ -11908,6 +11993,7 @@ var __btrRegionControl = null;
     trustedPodVideoKey = "";
     restartPlayer(false);
   });
+  root.addEventListener("online", retakeOnline);
   document.addEventListener("click", preparePodSwitch, true);
   document.addEventListener("click", watchQualityMenu, true);
   const settingsObserver = new MutationObserver(scheduleSettingsMenuSync);
@@ -13665,6 +13751,10 @@ const __btrNovaCommandKey = (() => {
 // isolated content world and unsafeWindow may be absent or equal to that isolated window, so
 // injecting into the page is the only reliable way to reach Bilibili's player and fetch.
 const LOADED = "data-btr-userscript";
+// The script also starts in every iframe on a bilibili page, for the live player, which sits in
+// a live.bilibili.com one. The others (comments, events) get nothing at all.
+const topLevelFrame = (() => { try { return window.self === window.top; } catch (_error) { return false; } })();
+const runsHere = topLevelFrame || /^live\.bilibili\.com$/i.test(location.hostname);
 // What this script calls itself to a plain BTR script that is also switched on.
 const CHANNEL = "nova";
 // Left on the page by the one of the two that found the other already running.
@@ -13761,8 +13851,8 @@ function start() {
   inject();
 }
 
-if (document.documentElement) start();
-else {
+if (runsHere && document.documentElement) start();
+else if (runsHere) {
   const observer = new MutationObserver(() => {
     if (!document.documentElement) return;
     observer.disconnect();
@@ -13771,9 +13861,7 @@ else {
   observer.observe(document, { childList: true });
 }
 
-// The script runs in bilibili's iframes too; the manager menu entry stays one per tab.
-let topLevelFrame = true;
-try { topLevelFrame = window.self === window.top; } catch (_error) {}
+// The manager menu entry stays one per tab.
 if (typeof GM_registerMenuCommand === "function" && topLevelFrame) {
   GM_registerMenuCommand("线程撕裂者设置", () => document.dispatchEvent(new CustomEvent("btr-userscript-open-settings")));
 }
@@ -13781,6 +13869,8 @@ if (typeof GM_registerMenuCommand === "function" && topLevelFrame) {
 /* src/nova/manager-bootstrap.js */
 /* NOVA manager-realm preferences and menus */
 ;(() => {
+  // loader.js, just before this file, says whether this frame gets the script at all.
+  if (typeof runsHere === "boolean" && !runsHere) return;
   const managerRoot = globalThis;
   const doc = typeof document !== "undefined" ? document : null;
   if (!doc || typeof doc.addEventListener !== "function") return;
@@ -14017,7 +14107,7 @@ if (typeof GM_registerMenuCommand === "function" && topLevelFrame) {
     ["NOVA: Export current local trace", "export"],
     ["NOVA: Clear current local trace", "clear"]
   ];
-  if (register) {
+  if (register && (typeof topLevelFrame !== "boolean" || topLevelFrame)) {
     for (const [label, command] of commands) {
       try {
         register(label, () => {

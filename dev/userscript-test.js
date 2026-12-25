@@ -84,6 +84,7 @@ async function showMain(panel) {
   const build = await import(pathToFileURL(path.join(root, "scripts/nova/build.mjs")).href);
   script = build.buildNovaUserscript();
   version = build.UPSTREAM_TAG;
+  const repository = build.PUBLIC_REPOSITORY;
   novaVersion = build.NOVA_VERSION;
   fs.mkdirSync(path.join(root, "dist"), { recursive: true });
   fs.writeFileSync(path.join(root, "dist/userscript-test.user.js"), script);
@@ -313,9 +314,10 @@ async function showMain(panel) {
     assert.equal(await panel.locator(".row.is-changed #auto-quality-max").count(), 0);
     await panel.locator("#audio-acceleration").check({ force: true });
     await page.waitForFunction(() => __biliThreadRipperDebug.getSettings().audioAcceleration === true);
-    // The GitHub mark next to the title opens the project in a new tab.
+    // The GitHub mark next to the title opens NOVA's project in a new tab; upstream is credited beside it.
     const github = panel.locator("#github-link");
-    assert.deepEqual([await github.getAttribute("href"), await github.getAttribute("target")], ["https://github.com/MrTangLuyao/Bilibili-thread-ripper", "_blank"]);
+    assert.deepEqual([await github.getAttribute("href"), await github.getAttribute("target")], [repository, "_blank"]);
+    assert.equal(await panel.locator("#upstream-link").getAttribute("href"), "https://github.com/MrTangLuyao/Bilibili-thread-ripper");
     assert.equal(await panel.locator("h1").textContent(), "线程撕裂者");
     // "复制诊断信息" copies what a bug report needs, in English, with no signed addresses.
     // The errors stay in the copy, however many downloads come after them: 60 that finish and
@@ -702,6 +704,54 @@ async function showMain(panel) {
     await silent.waitForFunction(() => window.__biliThreadRipperDebug?.getSettings().mode === "overseas", null, { timeout: 8000 });
     assert.ok(Date.now() - silentStarted < 6000);
     console.log("PASS 管理器设置独立：不导入 localStorage，切回原管理器保留设置，旧版留下的设置会删掉；跨子域与标签页同步、诊断和 localStorage 故障回退正常");
+
+    // On bilibili.com itself, served from here: the first-run guide's answer is kept in the
+    // manager, and no cookie goes along with every request to Bilibili for it.
+    const site = async (query, cookies = []) => {
+      const tab = await managerTab();
+      const context = tab.context();
+      await context.route("https://*.bilibili.com/**", route => {
+        const { pathname } = new URL(route.request().url());
+        return pathname.startsWith("/dist/") ? route.fulfill({ contentType: "text/javascript", path: path.join(root, pathname.slice(1)) })
+          : route.fulfill({ contentType: "text/html", path: path.join(__dirname, "userscript-test.html") });
+      });
+      await context.addCookies(cookies);
+      const open = async host => {
+        await tab.goto(`https://${host}.bilibili.com/${query}`);
+        await tab.waitForFunction(() => document.getElementById("__bilibili_thread_ripper_launcher__"));
+        // Long enough for the settings to arrive and the guide to be drawn.
+        await tab.waitForTimeout(500);
+      };
+      const guide = tab.locator("#__bilibili_thread_ripper_guide__");
+      return { tab, open, guide, cookies: async () => (await context.cookies()).filter(cookie => cookie.name.startsWith("BTR.")).length };
+    };
+    const fresh = await site("?gm=live&gmstore=guide");
+    await fresh.open("www");
+    await fresh.guide.locator(".btr-guide").click();
+    await fresh.guide.waitFor({ state: "detached" });
+    for (let i = 0; i < 50 && JSON.parse(gmStores.get("guide").get("sync")).guideDone !== true; i += 1) await fresh.tab.waitForTimeout(50);
+    assert.equal(JSON.parse(gmStores.get("guide").get("sync")).guideDone, true);
+    assert.equal(await fresh.cookies(), 0, "no cookie is written where the manager keeps the settings");
+    await fresh.open("space");
+    assert.equal(await fresh.guide.count(), 0, "answered once for every subdomain");
+    // One that an earlier version left still answers the guide, once, and is then cleared.
+    const answeredBefore = await site("?gm=live&gmstore=guide-old", [{ name: "BTR.guideDone", value: "1", domain: ".bilibili.com", path: "/", secure: true }]);
+    await answeredBefore.open("www");
+    assert.equal(await answeredBefore.guide.count(), 0);
+    for (let i = 0; i < 50 && await answeredBefore.cookies(); i += 1) await answeredBefore.tab.waitForTimeout(50);
+    assert.deepEqual([JSON.parse(gmStores.get("guide-old").get("sync")).guideDone, await answeredBefore.cookies()], [true, 0]);
+    await answeredBefore.open("space");
+    assert.equal(await answeredBefore.guide.count(), 0);
+    // Without the manager's storage each subdomain has its own settings, and the cookie stays.
+    const unmanaged = await site("");
+    await unmanaged.open("www");
+    await unmanaged.guide.locator(".btr-guide").click();
+    await unmanaged.guide.waitFor({ state: "detached" });
+    assert.equal(await unmanaged.cookies(), 1);
+    await unmanaged.open("space");
+    assert.equal(await unmanaged.guide.count(), 0);
+    for (const { tab } of [fresh, answeredBefore, unmanaged]) await tab.close();
+    console.log("PASS 首次引导：有管理器储存时不写 cookie，旧 cookie 用一次就清掉；没有时照旧");
 
     // NOVA and a plain BTR script both switched on, NOVA first: only NOVA runs, every settings
     // request gets exactly one answer, and its settings page asks for one of the two to go.

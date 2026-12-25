@@ -21,7 +21,7 @@ const host=(name)=>`upos-sz-${name}.bilivideo.com`;
 function fixture(){
   return {
     capturedAt:CAPTURED,timeOrigin:ORIGIN,now:NOW,
-    btr:{version:"2026.11.3.1",channel:"stable",otherBuild:"",scriptManager:"Tampermonkey 5.5.1",host:"userscript"},
+    btr:{version:"2026.11.3.1",nova:"0.9.0-experimental",region:"",channel:"stable",otherBuild:"",scriptManager:"Tampermonkey 5.5.1",host:"userscript"},
     env:{userAgent:"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36 Edg/156.0.0.0",language:"zh-TW",viewport:"1680x876",page:"https://www.bilibili.com/video/BV1UjxD69EKs/"},
     settings:{enabled:true,theme:"auto",liveEnabled:false,episodeEnabled:true,blockInternational:false,takeover:"full",mode:"mainland",customHosts:[],floatingButton:true,floatingButtonLeft:0,floatingButtonTop:0.8979357798165137,guideDone:true,concurrency:8,autoConcurrency:true,minChunkBytes:65536,firstByteTimeoutMs:5500,stallTimeoutMs:4000,attemptTimeoutMs:15000,hedgeDelayMs:900,bufferAheadSeconds:45,secondaryBuffer:false},
     site:{international:false,signedIn:false,userSite:"",accountSites:null,lang:"",guard:"on",redirectsBlocked:0,gaveUp:false},
@@ -167,6 +167,9 @@ test("the issue #65 fixture renders the format 1 layout",()=>{
   const environment=section(text,"Environment");
   assert.deepEqual(environment,[
     "btr          2026.11.3.1 stable (userscript)",
+    "nova         0.9.0-experimental",
+    "engine used  full",
+    "region       none",
     "other build  none",
     "manager      Tampermonkey 5.5.1",
     "browser      Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36 Edg/156.0.0.0",

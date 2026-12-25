@@ -517,6 +517,10 @@
     const viewport = text(env?.viewport);
     return pairs([
       ["btr", btr ? `${word(btr.version)} ${word(btr.channel)} (${word(btr.host)})` : "n/a"],
+      ["nova", word(btr?.nova)],
+      ["engine used", word(c.video?.actualTakeover)],
+      // The mode's name; "none" without a Region Companion.
+      ["region", btr ? ["off", "hkmt", "mainland"].includes(btr.region) ? btr.region : "none" : "n/a"],
       ["other build", btr ? other ? `${other} (enabled, not running)` : "none" : "n/a"],
       ["manager", btr ? manager || (btr.host === "desktop" ? "none" : "n/a") : "n/a"],
       ["browser", sentence(env?.userAgent, 400) || "n/a"],

@@ -103,10 +103,9 @@ function chromiumSanitizedPacInput(actualUrl) {
   assert.deepEqual(manifest.permissions, ["proxy", "storage"]);
   assert.deepEqual(manifest.host_permissions, ["https://www.bilibili.com/*"], "the extension host permission is only needed for the page bridge");
   assert.equal(Object.hasOwn(manifest, "update_url"), false);
-  // The Userscript candidate can advance without rebuilding or versioning the frozen
-  // Region Companion artifact.
-  assert.equal(manifest.version, "2026.10.1.0");
-  assert.equal(manifest.version_name, "2026.10.1.0-fork");
+  // The userscript and the Companion are versioned apart.
+  assert.equal(manifest.version, "2026.12.25.0");
+  assert.equal(manifest.version_name, "2026.12.25.0-fork");
   for (const forbidden of ["cookies", "webRequest", "declarativeNetRequest"]) {
     assert.equal(manifest.permissions.includes(forbidden), false);
   }
@@ -145,7 +144,7 @@ function chromiumSanitizedPacInput(actualUrl) {
   assert.deepEqual(forwarded[0], { type: "btr-region:set", regionMode: "hkmt" });
   assert.equal(pageReplies[0].target, "https://www.bilibili.com");
   assert.equal(JSON.stringify(pageReplies[0].message).includes("must-not-forward"), false);
-  assert.deepEqual(Object.keys(pageReplies[0].message.status).sort(), ["availability", "controlOwnership", "health", "regionMode"].sort());
+  assert.deepEqual(Object.keys(pageReplies[0].message.status).sort(), ["availability", "controlOwnership", "direct", "health", "reason", "regionMode", "retryAfterMs"]);
 
   function createWorkerHarness({ control = "controllable_by_this_extension", failSet = false, initialValue = null } = {}) {
     const storage = {};
@@ -194,12 +193,7 @@ function chromiumSanitizedPacInput(actualUrl) {
       chrome,
       buildRegionPacScript,
       normalizeRegionMode,
-      clearRegionFailure,
-      createRegionFailureState,
-      getRegionHealth,
-      recordRegionFailure,
-      regionBackoffRemaining,
-      setRegionHealth,
+      ...healthModule,
       URL,
       console: { warn() {}, error() {} }
     });

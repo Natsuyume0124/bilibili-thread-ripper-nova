@@ -5,6 +5,10 @@
 // isolated content world and unsafeWindow may be absent or equal to that isolated window, so
 // injecting into the page is the only reliable way to reach Bilibili's player and fetch.
 const LOADED = "data-btr-userscript";
+// The script also starts in every iframe on a bilibili page, for the live player, which sits in
+// a live.bilibili.com one. The others (comments, events) get nothing at all.
+const topLevelFrame = (() => { try { return window.self === window.top; } catch (_error) { return false; } })();
+const runsHere = topLevelFrame || /^live\.bilibili\.com$/i.test(location.hostname);
 // What this script calls itself to a plain BTR script that is also switched on.
 const CHANNEL = "nova";
 // Left on the page by the one of the two that found the other already running.
@@ -101,8 +105,8 @@ function start() {
   inject();
 }
 
-if (document.documentElement) start();
-else {
+if (runsHere && document.documentElement) start();
+else if (runsHere) {
   const observer = new MutationObserver(() => {
     if (!document.documentElement) return;
     observer.disconnect();
@@ -111,9 +115,7 @@ else {
   observer.observe(document, { childList: true });
 }
 
-// The script runs in bilibili's iframes too; the manager menu entry stays one per tab.
-let topLevelFrame = true;
-try { topLevelFrame = window.self === window.top; } catch (_error) {}
+// The manager menu entry stays one per tab.
 if (typeof GM_registerMenuCommand === "function" && topLevelFrame) {
   GM_registerMenuCommand("线程撕裂者设置", () => document.dispatchEvent(new CustomEvent("btr-userscript-open-settings")));
 }
