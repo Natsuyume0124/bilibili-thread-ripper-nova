@@ -11,7 +11,6 @@
 function createRegionControl(options = {}) {
   const root = options.root || globalThis;
   const CHANNEL = "__BTR_REGION_CONTROL_V1__";
-  const STATS_CHANNEL = "__BILI_RANGE_ACCELERATOR_V1__";
   const MODES = ["off", "hkmt", "mainland"];
   const HEALTH = new Set(["off", "unverified", "healthy", "degraded", "unavailable"]);
   const OWNERSHIP = new Set(["owned", "released", "conflict", "lost", "unknown"]);
@@ -28,6 +27,8 @@ function createRegionControl(options = {}) {
   let generation = 0;
   let refreshId = 0;
   let reported = "";
+  // A report the Companion turned down is not repeated before this time.
+  let reportAfter = 0;
   let reloading = false;
 
   function active(mode) {
@@ -37,12 +38,16 @@ function createRegionControl(options = {}) {
 
   async function report(health) {
     const mode = status?.regionMode;
-    if (!active(mode) || reported === health || !["healthy", "degraded"].includes(health)) return;
+    if (!active(mode) || reported === health || Date.now() < reportAfter || !["healthy", "degraded"].includes(health)) return;
     const token = generation;
     reported = health;
     const answer = await request("health", mode, health);
     if (token !== generation || reported !== health || !active(mode)) return;
-    if (!answer || answer.regionMode !== mode) { reported = ""; return; }
+    if (!answer || answer.regionMode !== mode) {
+      reported = "";
+      reportAfter = Date.now() + 30000;
+      return;
+    }
     status = answer;
     notify();
   }
@@ -52,7 +57,11 @@ function createRegionControl(options = {}) {
       regionMode: MODES.includes(input?.regionMode) ? input.regionMode : "off",
       availability: input?.availability === true,
       health: HEALTH.has(input?.health) ? input.health : "unavailable",
-      controlOwnership: OWNERSHIP.has(input?.controlOwnership) ? input.controlOwnership : "unknown"
+      controlOwnership: OWNERSHIP.has(input?.controlOwnership) ? input.controlOwnership : "unknown",
+      // From here on, unknown to a Companion before 2026.12.25.
+      reason: typeof input?.reason === "string" ? input.reason : "",
+      retryAfterMs: Math.min(120000, Math.max(0, Number(input?.retryAfterMs) || 0)),
+      direct: input?.direct === true
     });
   }
 
@@ -90,14 +99,9 @@ function createRegionControl(options = {}) {
       if (!answer) return;
       pending.delete(data.requestId);
       answer(normalize(data.status));
-      return;
     }
-    // For episodes, only advancing media time confirms playback. A native core
-    // can report ready before it has shown the first frame.
-    if (data?.channel === STATS_CHANNEL && data.type === "stats" && data.payload?.playerState === "ready"
-      && !/\/bangumi\/play\//i.test(root.location.pathname)) {
-      report("healthy");
-    }
+    // Whether the route works is reported by playback-start.js, from an episode whose picture
+    // advances. An ordinary video says nothing about it: it plays without any region.
   });
 
   async function refresh() {
@@ -118,6 +122,7 @@ function createRegionControl(options = {}) {
     generation++;
     refreshId++;
     reported = "";
+    reportAfter = 0;
     const before = status?.regionMode || "off";
     choosing = mode;
     note = "";
@@ -139,7 +144,7 @@ function createRegionControl(options = {}) {
       && answer.controlOwnership === (mode === "off" ? "released" : "owned");
     if (!applied) {
       note = answer.controlOwnership === "conflict"
-        ? "另一個擴充功能或管理政策控制著瀏覽器的代理設定，無法切換。"
+        ? `無法切換到${NAMES[mode]}：另一個擴充功能或管理政策控制著瀏覽器的代理設定。`
         : `無法切換到${NAMES[mode]}。`;
       notify();
       return false;
@@ -153,19 +158,37 @@ function createRegionControl(options = {}) {
     return true;
   }
 
-  const HEALTH_NAMES = { off: "關閉", unverified: "尚未驗證", healthy: "正常", degraded: "不穩定，暫時退避", unavailable: "無法使用" };
+  const HEALTH_NAMES = { off: "關閉", unverified: "尚未驗證", healthy: "正常", degraded: "不穩定", unavailable: "無法使用" };
+  const REASONS = {
+    proxy_control_conflict: "另一個擴充功能或管理政策控制著瀏覽器的代理設定。",
+    proxy_ownership_lost: "代理設定已被其他擴充功能接管。",
+    proxy_value_not_owned: "瀏覽器裡的代理設定不是 Companion 目前的規則，請在擴充功能頁面重新載入 Companion。",
+    proxy_ownership_unverified: "瀏覽器沒有採用 Companion 的代理設定。",
+    proxy_configuration_failed: "瀏覽器拒絕了代理設定。"
+  };
 
   function describe() {
     if (choosing) return `正在切換到${NAMES[choosing]}…`;
     if (!status) return "";
     const lines = [];
     if (status.regionMode === "off") {
-      lines.push(status.controlOwnership === "lost" ? "關閉 · 代理設定已被其他擴充功能接管" : "關閉 · B 站連線不經過代理");
+      lines.push(status.reason === "proxy_value_not_owned" ? `關閉 · ${REASONS.proxy_value_not_owned}`
+        : status.controlOwnership === "lost" ? "關閉 · 代理設定已被其他擴充功能接管"
+        : status.controlOwnership === "conflict" ? "關閉 · 另一個擴充功能或管理政策控制著代理設定"
+        : "關閉 · B 站連線不經過地區代理");
+      if (status.availability !== true && REASONS[status.reason] && !["lost", "conflict"].includes(status.controlOwnership)) lines.push(REASONS[status.reason]);
     } else if (status.availability) {
-      lines.push(`${NAMES[status.regionMode]} · 代理已接管 · 路由：${HEALTH_NAMES[status.health] || "尚未驗證"}`);
-      lines.push("www／api.bilibili.com 的連線經過第三方代理。");
+      const name = NAMES[status.regionMode];
+      if (status.direct || status.health === "degraded") {
+        lines.push(`${name} · 代理已設定 · 路由：${HEALTH_NAMES[status.health] || "尚未驗證"}`);
+        lines.push("代理目前連不上，連到 B 站的連線可能是直連，地區解鎖不一定有效。");
+      } else {
+        lines.push(`${name} · 代理已接管 · 路由：${HEALTH_NAMES[status.health] || "尚未驗證"}`);
+        lines.push("www／api.bilibili.com 的連線經過第三方代理。");
+      }
     } else {
       lines.push(`${NAMES[status.regionMode]} · 無法使用（${HEALTH_NAMES[status.health] || "無法使用"}）`);
+      if (REASONS[status.reason]) lines.push(REASONS[status.reason]);
     }
     if (note) lines.push(note);
     return lines.join("\n");

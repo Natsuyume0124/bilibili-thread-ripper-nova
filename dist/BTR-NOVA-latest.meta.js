@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         BTR NOVA Experimental
 // @namespace    https://btr-nova.invalid/experimental
-// @version      0.8.3
-// @description  Bilibili 线程撕裂者的实验分支：本机 NOVA 遥测（默认关闭）与 NOVA 接管开关（默认关闭）
+// @version      0.9.0
+// @description  Bilibili 线程撕裂者的实验分支：更快的起播与拖动、番剧地区代理面板，本机 NOVA 遥测默认关闭
 // @author       MrTangLuyao
 // @license      MIT
 // @homepageURL  https://github.com/Natsuyume0124/bilibili-thread-ripper-nova

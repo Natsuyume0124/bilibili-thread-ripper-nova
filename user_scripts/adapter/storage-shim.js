@@ -12,7 +12,9 @@
 // manager is unavailable. Each manager keeps its own settings; an empty manager never
 // imports this copy.
 const chrome = (() => {
-  const PREFIX = "BTR_Userscript.";
+  // Filled in by the build, here and in bridge.js, with STORAGE_PREFIX. Loaded as it is, by a
+  // test page, the placeholder itself is the prefix, and both files still agree.
+  const PREFIX = "__BTR_STORAGE_PREFIX__";
   const AREAS = ["sync", "local"];
   const mark = document.documentElement?.getAttribute("data-btr-userscript-storage") || "";
   const listeners = new Set();

@@ -12,6 +12,18 @@ export function createRegionFailureState() {
   };
 }
 
+// The same table as an earlier life of the worker left it in chrome.storage.session.
+export function restoreRegionFailureState(saved) {
+  const state = createRegionFailureState();
+  for (const mode of Object.keys(state)) {
+    const { count, retryAt, health } = saved?.[mode] || {};
+    if (Number.isInteger(count) && count >= 0) state[mode].count = Math.min(REGION_MAX_FAILURES, count);
+    if (Number.isFinite(retryAt) && retryAt > 0) state[mode].retryAt = retryAt;
+    if (["healthy", "degraded", "unavailable"].includes(health)) state[mode].health = health;
+  }
+  return state;
+}
+
 export function recordRegionFailure(state, mode, now = Date.now()) {
   if (!REGION_MODES.includes(mode) || mode === "off") return { count: 0, retryAt: 0, delayMs: 0 };
   const item = state[mode];
@@ -51,5 +63,5 @@ export function getRegionHealth(state, mode) {
 
 export function regionBackoffRemaining(state, mode, now = Date.now()) {
   if (!REGION_MODES.includes(mode) || mode === "off") return 0;
-  return Math.max(0, state[mode].retryAt - now);
+  return Math.min(REGION_MAX_BACKOFF_MS, Math.max(0, state[mode].retryAt - now));
 }

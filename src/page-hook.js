@@ -115,6 +115,14 @@
   let autoRetakeRoute = "";
   let autoRetakeCount = 0;
   let autoRetakeAt = 0;
+  // The route whose playback here failed for good, in case the network was the reason: the
+  // video is taken over again once it is back. failedRoute alone does not say that, since it
+  // also stands for episodes that can never be taken over.
+  let networkFailureRoute = "";
+  let onlineRetakeAt = -Infinity;
+  const ONLINE_RETAKE_GAP_MS = 30000;
+  // Since when a route has been waiting for Bilibili's player to appear.
+  let containerWait = { route: "", at: 0 };
   let transferSequence = 1;
   const transfers = new Map();
   // Every download since the page loaded, for the diagnostic copy: per kind, why the cancelled
@@ -259,8 +267,11 @@
 
   // A failed download used to leave the video on Bilibili's own connection until the page
   // changed. Most such failures are one slow CDN reply, so the takeover is tried again a few
-  // times with a growing pause.
-  function scheduleAutoRetake(route) {
+  // times with a growing pause. Without a network none of them is spent: the online event
+  // starts them again.
+  const offline = () => root.navigator?.onLine === false;
+  function scheduleAutoRetake(route, notBefore = 0) {
+    if (offline()) return;
     const now = Date.now();
     if (autoRetakeRoute !== route || now - autoRetakeAt > 120000) {
       autoRetakeRoute = route;
@@ -273,11 +284,22 @@
     clearTimeout(autoRetakeTimer);
     autoRetakeTimer = setTimeout(() => {
       autoRetakeTimer = null;
-      if (!settings.enabled || player || failedRoute !== route || routeIdentity()?.key !== route) return;
+      if (offline() || !settings.enabled || player || failedRoute !== route || routeIdentity()?.key !== route) return;
       remember("retake", `attempt ${attempt}`, "warn");
       failedRoute = "";
       restartPlayer(true);
-    }, 4000 * (2 ** (attempt - 1)));
+    }, Math.max(4000 * (2 ** (attempt - 1)), notBefore - now));
+  }
+
+  function retakeOnline() {
+    if (player || !settings.enabled || !networkFailureRoute || autoRetakeTimer
+      || failedRoute !== networkFailureRoute || routeIdentity()?.key !== networkFailureRoute) return;
+    remember("network is back", "", "debug");
+    autoRetakeCount = 0;
+    // A connection that comes and goes must not start the video over every few seconds.
+    const notBefore = onlineRetakeAt + ONLINE_RETAKE_GAP_MS;
+    onlineRetakeAt = Math.max(Date.now(), notBefore);
+    scheduleAutoRetake(networkFailureRoute, notBefore);
   }
 
   function transferSpeed(item, now) {
@@ -1796,6 +1818,21 @@
     };
   });
 
+  const novaStart = createNovaPlaybackStart({
+    root, region: __btrRegionControl, settings: () => settingsLoaded ? settings : null,
+    identity: () => {
+      const route = routeIdentity();
+      if (route) return route;
+      const id = urlPathId();
+      return /^ss\d+$/i.test(id) ? { key: id, epId: true } : null;
+    },
+    container: findContainer,
+    restricted: () => {
+      const info = normalizePlayinfo(root.__playinfo__);
+      return !!unsupportedEpisode(info) && (!info.episode || info.episode === routeIdentity()?.epId);
+    }
+  });
+
   async function startPlayer() {
     clearTimeout(restartTimer);
     restartTimer = null;
@@ -1827,6 +1864,7 @@
       clearTakeoverFailure();
       stats.lastError = "";
     }
+    if (networkFailureRoute !== route) networkFailureRoute = "";
     if (!player && failedRoute === route) return;
     if (player && playerRoute === route && playerContainer?.isConnected && player.video?.isConnected) return;
     if (startingRoute === route) return;
@@ -1837,24 +1875,35 @@
     // playing them, whatever the takeover setting says.
     const compat = settings.takeover === "compat" || Boolean(identity.epId);
     const rangeTransport = compat ? root.__BILI_NATIVE_RANGE_PLAYER_FACTORY__ : null;
-    if (container && rangeTransport && !rangeTransport.supports(container)) {
+    const novaMainland = identity.epId && __btrRegionControl?.active("mainland");
+    const novaParallel = novaMainland && container && rangeTransport && !currentPlayinfo(identity);
+    if (!novaParallel && container && rangeTransport && !rangeTransport.supports(container)) {
       if (nativeCoreWait?.route !== route) nativeCoreWait = { route, at: Date.now() };
       if (Date.now() - nativeCoreWait.at < 3000) {
-        restartTimer = setTimeout(startPlayer, 250);
+        restartTimer = setTimeout(startPlayer, novaMainland ? 80 : 250);
         return;
       }
     } else {
       nativeCoreWait = null;
     }
-    if (!container) {
+    if (container) containerWait = { route: "", at: 0 };
+    else {
       stats.playerState = stats.takeoverError?.route === route ? "error" : "waiting";
       schedulePublish();
-      restartTimer = setTimeout(startPlayer, 350);
+      // Usually it appears within moments, and every wait here is a wait for the video.
+      if (containerWait.route !== route) containerWait = { route, at: Date.now() };
+      restartTimer = setTimeout(startPlayer, Date.now() - containerWait.at < 5000 ? 100 : 350);
       return;
     }
     // Where the compatibility mode cannot hold Bilibili's core, an episode is left to
     // Bilibili rather than taken over in full.
-    if (identity.epId && !rangeTransport?.supports(container)) {
+    if (!novaParallel && identity.epId && !rangeTransport?.supports(container)) {
+      if (__btrRegionControl?.active("mainland")) {
+        if (player) stopPlayer(true);
+        stats.playerState = "waiting";
+        schedulePublish();
+        return;
+      }
       failedRoute = route;
       remember("episode not taken over", "episodes use the compat mode, which cannot reach Bilibili's player here");
       if (player) stopPlayer(true);
@@ -1874,6 +1923,12 @@
       routeRequestController?.abort();
       const controller = new AbortController();
       routeRequestController = controller;
+      // An answer that never comes must not keep the video from being taken over. The time is
+      // for two requests in a row, long enough for a slow route that works. A mainland episode
+      // gets less, so that both its tries end before playback-start.js reloads the page.
+      const retrying = playinfoRetry.route === route;
+      const manifestTimer = setTimeout(() => controller.abort(new DOMException("播放清单请求超时", "TimeoutError")),
+        novaMainland ? (retrying ? 9000 : 4800) : retrying ? 20000 : 12000);
       stats.playerState = "waiting";
       schedulePublish();
       try {
@@ -1889,12 +1944,17 @@
         }
         return;
       } finally {
-        if (startingRoute === route) startingRoute = "";
+        clearTimeout(manifestTimer);
+        if (routeRequestController === controller && startingRoute === route) startingRoute = "";
         if (routeRequestController === controller) routeRequestController = null;
       }
       if (generation !== routeGeneration || routeIdentity()?.key !== route) return;
     }
     const unsupported = identity.epId ? unsupportedEpisode(playinfo) : "";
+    if (identity.epId && !unsupported && (container !== findContainer() || !rangeTransport?.supports(container))) {
+      restartTimer = setTimeout(startPlayer, novaMainland ? 80 : 250);
+      return;
+    }
     if (unsupported) {
       failedRoute = route;
       remember("episode not taken over", unsupported);
@@ -1919,6 +1979,7 @@
     const preferredCodec = nativeCodec();
     const preferredAudio = nativeAudio();
     const retakeTime = takeRetakePosition(route, container.querySelector("video"));
+    const startFromZero = novaStart.firstHandoff(route);
     const resumeAfterStop = takeResumeHint(retakeTime !== undefined || (autoRetakeRoute === route && autoRetakeCount > 0));
     try {
       // The compatibility mode needs Bilibili's own playback core; without it an ordinary
@@ -1935,7 +1996,7 @@
         // can still expose the previous item's currentTime until new metadata
         // arrives, so carrying that value across would clamp short videos to
         // their final frame and make the switch look frozen.
-        initialTime: isPodSwitch ? 0 : retakeTime,
+        initialTime: isPodSwitch || startFromZero ? 0 : retakeTime,
         // The emptied element reads zero, which counts as a video that has not started yet:
         // a paused one would then start by itself.
         initialResume: isPodSwitch ? pendingPodSwitch.resume : resumeAfterStop ? true : retakeTime !== undefined ? false : undefined,
@@ -1989,6 +2050,7 @@
           if (lifecycle !== playerLifecycle) return;
           remember("playback failed", error?.message || error, "error");
           failedRoute = route;
+          networkFailureRoute = route;
           recordTakeoverFailure(route, "mse", error, true);
           setTimeout(() => {
             if (lifecycle === playerLifecycle && player && playerRoute === route && stats.playerState === "error") {
@@ -2006,6 +2068,7 @@
         return;
       }
       player = nextPlayer;
+      networkFailureRoute = "";
       remember("took over", `${route}${nextPlayer.nativeTransport ? " (compat)" : ""}`);
       stats.architecture = nextPlayer.nativeTransport ? "native-player-range-transport" : FULL_ARCHITECTURE;
       playerRoute = route;
@@ -2032,6 +2095,9 @@
   function restartPlayer(force = false) {
     clearTimeout(restartTimer);
     const identity = routeIdentity();
+    // Bilibili rewrites the address several times while its page loads. The video it names is
+    // the one already being asked for, so that request goes on.
+    if (!force && startingRoute && identity?.key === startingRoute) return;
     if (!force && player && identity?.key === playerRoute && playerContainer?.isConnected && player.video?.isConnected) return;
     routeGeneration += 1;
     routeRequestController?.abort();
@@ -2050,6 +2116,7 @@
       settings = core.normalizeSettings(event.data.payload);
       settingsLoaded = true;
       notices?.configure(settings);
+      novaStart.tick();
       syncFrameWatch();
       const serversChanged = settings.mode === "custom" && previous.customHosts.join(",") !== settings.customHosts.join(",");
       if (!hadLoadedSettings || previous.enabled !== settings.enabled || previous.takeover !== settings.takeover || previous.mode !== settings.mode || previous.concurrency !== settings.concurrency || previous.autoConcurrency !== settings.autoConcurrency || serversChanged) {
@@ -2061,6 +2128,11 @@
       // 剧集加速 only matters on an episode page; elsewhere the video playing is left alone.
       const episodeSwitched = previous.episodeEnabled !== settings.episodeEnabled && Boolean(routeIdentity()?.epId);
       if (!settings.enabled || (episodeSwitched && settings.episodeEnabled === false)) {
+        routeGeneration += 1;
+        routeRequestController?.abort();
+        routeRequestController = null;
+        startingRoute = "";
+        networkFailureRoute = "";
         clearTakeoverFailure();
         stats.lastError = "";
         stopPlayer(true);
@@ -2117,6 +2189,7 @@
     trustedPodVideoKey = "";
     restartPlayer(false);
   });
+  root.addEventListener("online", retakeOnline);
   document.addEventListener("click", preparePodSwitch, true);
   document.addEventListener("click", watchQualityMenu, true);
   const settingsObserver = new MutationObserver(scheduleSettingsMenuSync);
@@ -2131,6 +2204,7 @@
   startSettingsObserver();
   setInterval(() => {
     const identity = routeIdentity();
+    novaStart.tick();
     if (settingsLoaded && settings.enabled && (!player || playerRoute !== identity?.key || !playerContainer?.isConnected || !player.video?.isConnected)) startPlayer();
     else {
       syncNativeQuality();
@@ -2165,7 +2239,7 @@
         } catch (_error) {}
         // Playback state and node names only: no download address or account data.
         return JSON.stringify({
-          version: stats.version, channel: "__BTR_CHANNEL__" === "canary" ? "canary" : "stable", scriptManager: document.documentElement?.getAttribute("data-btr-userscript-manager") || "", at: Math.round(performance.now()), settings: { takeover: settings.takeover, mode: settings.mode, customHosts: settings.customHosts.slice(), concurrency: settings.concurrency, codec: nativeCodec() || "default" },
+          version: stats.version, channel: "nova", scriptManager: document.documentElement?.getAttribute("data-btr-userscript-manager") || "", at: Math.round(performance.now()), settings: { takeover: settings.takeover, mode: settings.mode, customHosts: settings.customHosts.slice(), concurrency: settings.concurrency, codec: nativeCodec() || "default" },
           actualTakeover: !player ? "native" : player.nativeTransport ? "compat" : "full",
           // Whether this address is a video at all (the home page and search are not).
           videoPage: (() => { try { return Boolean(routeIdentity()); } catch (_error) { return true; } })(),

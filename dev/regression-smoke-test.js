@@ -51,6 +51,11 @@ const { chromium } = require("playwright");
     ["live-hook-test.html", "live-hook-result"],
     ["buffered-shim-test.html", "buffered-shim-result"]
   ];
+  // --shard=2/4 runs every fourth page from the second on, for running parts side by side.
+  const [shard, shards] = (process.argv.find(arg => arg.startsWith("--shard="))?.slice(8) || "1/1").split("/").map(Number);
+  const mine = tests.filter((_test, index) => index % shards === shard - 1);
+  tests.length = 0;
+  tests.push(...mine);
   try {
     for (let offset = 0; offset < tests.length; offset += 3) {
       const results = await Promise.allSettled(tests.slice(offset, offset + 3).map(async ([file, id, timeout = 20000]) => {

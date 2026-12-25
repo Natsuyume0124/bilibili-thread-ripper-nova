@@ -56,42 +56,85 @@ function fakeVideo() {
   return video;
 }
 
-test("all systems default off; shadow flags cannot enable controlled mode", () => {
+test("telemetry is the only flag and it starts off", () => {
   const flags = createFeatureFlags();
   assert.deepEqual(flags.snapshot(), DEFAULT_FLAGS);
-  assert.equal(flags.set("n6VerifiedCache", true), false);
-  assert.equal(flags.isEnabled("n6VerifiedCache"), false);
+  assert.deepEqual(DEFAULT_FLAGS, { n9Telemetry: false, shadowMode: false });
+  assert.equal(flags.set("controlledMode", true), false);
   flags.enableShadowTelemetry();
-  assert.equal(flags.isEnabled("n9Telemetry"), true);
-  assert.equal(flags.isEnabled("shadowMode"), true);
-  for (const name of ["n1RouteIntelligence", "n2BufferForecast", "n3StartupPolicy", "n4RangePolicy", "n5HedgeController", "n6VerifiedCache", "n7FlowPacer", "n8AbrLab", "controlledMode"]) {
-    assert.equal(flags.isEnabled(name), false, `${name} remains disabled`);
-  }
+  assert.deepEqual(flags.snapshot(), { n9Telemetry: true, shadowMode: true });
+  flags.disableShadowTelemetry();
+  assert.deepEqual(flags.snapshot(), { n9Telemetry: false, shadowMode: false });
 });
 
-test("bundle verifies the upstream seal and installs the shadow observer before player capture", async () => {
-  const { buildNovaUserscript, NOVA_VERSION } = await import("../../scripts/nova/build.mjs");
+test("the bundle holds the sources in order, under NOVA's own identity and storage, updating only from NOVA's address", async () => {
+  const { buildNovaUserscript, meta, source: file, STORAGE_PREFIX } = await import("../../scripts/nova/build.mjs");
   const source = buildNovaUserscript();
-  const observer = source.indexOf("/* NOVA transport observer and takeover advisor, fed by the downloader's attempt records */");
-  const downloader = source.indexOf("/* src/idm-downloader.js */");
-  assert.ok(downloader >= 0 && observer > downloader, "the observer registers after the downloader factory exists");
-  const player = source.indexOf("/* src/native-mse-player.js */");
-  assert.equal(NOVA_VERSION, "0.8.3-experimental");
-  assert.ok(observer >= 0 && player > observer, "factory hook installation precedes frozen native player imports");
-  assert.doesNotMatch(source, /__BTR_NOVA_TRANSPORT_BRIDGE__/, "the transport bridge is never put on the page's global object");
-  const pageCodeEnd = source.indexOf("/* NOVA per-load command key");
-  assert.ok(pageCodeEnd > player && pageCodeEnd < source.indexOf("/* user_scripts/adapter/loader.js */"));
-  assert.equal(source.slice(0, pageCodeEnd).split("__BTR_NOVA_COMMAND_KEY__").length - 1, 1, "the page code holds the key placeholder once");
-  assert.ok(source.includes('const source = `(${pageCode})();`.split("__BTR_NOVA_COMMAND_KEY__").join(__btrNovaCommandKey);'),
-    "the loader writes this page load's command key into the page code it injects");
-  assert.match(source, /__BTR_NOVA_TRANSPORT_OBSERVER__/);
-  assert.match(source, /NOVA page-realm session and bounded manager bridge/);
-  assert.match(source, /NOVA manager-realm preferences and menus/);
-  assert.match(source, /BTR NOVA Experimental/);
+  let at = 0;
+  for (const name of [...meta.pageFiles, ...meta.managerFiles]) {
+    const part = `\n/* ${name} */\n${file(name)}\n`;
+    const next = source.indexOf(part, at);
+    assert.ok(next >= at, `${name} is missing, changed or out of order`);
+    assert.equal(source.indexOf(`\n/* ${name} */\n`, next + 1), -1, `${name} is in the bundle twice`);
+    at = next + part.length;
+  }
+  const order = (name) => source.indexOf(`/* ${name} */`);
+  assert.ok(order("src/idm-downloader.js") < order("src/nova/page-bootstrap.js"), "the observer registers after the downloader exists");
+  assert.ok(order("src/nova/page-bootstrap.js") < order("src/native-mse-player.js"), "and before the player reads the downloader");
+  // A change of either makes a script manager install a second script with empty settings.
+  assert.match(source, /^\/\/ @name\s+BTR NOVA Experimental$/m);
+  assert.match(source, /^\/\/ @namespace\s+https:\/\/btr-nova\.invalid\/experimental$/m);
   assert.doesNotMatch(source, /^\/\/ @(?:require|resource|connect|icon)\b/m);
   const root = "https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-latest";
   assert.deepEqual(source.match(/^\/\/ @(?:updateURL|downloadURL)\s+.*$/gm),
     ["// @updateURL    " + root + ".meta.js", "// @downloadURL  " + root + ".user.js"]);
+  assert.equal(STORAGE_PREFIX, "BTR_NOVA_Experimental.");
+  assert.doesNotMatch(source, /BTR_Userscript\./, "the plain BTR script's storage is not ours to read");
+  assert.doesNotMatch(source, /__BTR_NOVA_TRANSPORT_BRIDGE__/, "the transport bridge is never put on the page's global object");
+  const pageCode = source.slice(0, order("src/nova/command-key.js"));
+  assert.equal(pageCode.split("__BTR_NOVA_COMMAND_KEY__").length - 1, 1, "the page code holds the key placeholder once");
+  assert.ok(source.includes('const source = `(${pageCode})();`.split("__BTR_NOVA_COMMAND_KEY__").join(__btrNovaCommandKey);'),
+    "the loader writes this page load's command key into the page code it injects");
+});
+
+test("nothing of the removed N1 takeover or the unconnected N3-N8 modules is left in the bundle", async () => {
+  const { buildNovaUserscript } = await import("../../scripts/nova/build.mjs");
+  const source = buildNovaUserscript();
+  for (const gone of [/routeAdvisor/i, /novaTakeoverEnabled/, /takeover-o(?:n|ff)/, /nova-takeover/, /controlledMode/,
+    /n1RouteIntelligence|n2BufferForecast|n3StartupPolicy|n4RangePolicy|n5HedgeController|n6VerifiedCache|n7FlowPacer|n8AbrLab/,
+    /__BTR_NOVA_(?:ROUTE_INTELLIGENCE|STARTUP_POLICY|RANGE_POLICY|HEDGE_POLICY|FLOW_PACER|VERIFIED_CACHE)__/]) assert.doesNotMatch(source, gone);
+});
+
+test("every event the code can record is in the published trace schema", () => {
+  const schema = JSON.parse(fs.readFileSync(path.join(__dirname, "../../docs/nova/TRACE-SCHEMA.json"), "utf8"));
+  const { EVENT_TYPES } = require("../../src/nova/telemetry.js");
+  assert.deepEqual([...schema.properties.type.enum].sort(), [...EVENT_TYPES].sort());
+  for (const type of Object.values(require("../../src/nova/legacy-adapter.js").VIDEO_EVENTS)) assert.ok(EVENT_TYPES.includes(type), type);
+});
+
+test("the guard against the international site reads NOVA's own settings before the manager answers", async () => {
+  const { source, STORAGE_PREFIX } = await import("../../scripts/nova/build.mjs");
+  const blocked = (seed) => {
+    const listeners = [];
+    const context = vm.createContext({
+      document: { documentElement: { dataset: {} } }, location: { href: "https://www.bilibili.com/video/BV1x" },
+      localStorage: { getItem: (key) => seed[key] ?? null },
+      navigation: { addEventListener: (_type, listener) => listeners.push(listener) },
+      __BTR_BILIBILI_SITE__: { isSiteRedirect: () => true, keepDomestic() {} },
+      // The manager has not answered yet.
+      chrome: { storage: { sync: { get() {} }, onChanged: { addListener() {} } } },
+      addEventListener() {}, postMessage() {}, console, setTimeout, clearTimeout
+    });
+    context.window = context.top = context;
+    vm.runInContext(source("src/bridge.js"), context);
+    assert.equal(listeners.length, 1, "the guard is in place");
+    let prevented = false;
+    listeners[0]({ cancelable: true, navigationType: "push", destination: { url: "https://www.bilibili.com/en/video/BV1x" }, preventDefault() { prevented = true; } });
+    return prevented;
+  };
+  const on = JSON.stringify({ enabled: true, blockInternational: true });
+  assert.equal(blocked({ [`${STORAGE_PREFIX}sync`]: on }), true);
+  assert.equal(blocked({ "BTR_Userscript.sync": on }), false, "another script's settings do not count");
 });
 
 test("the whole NOVA bundle compiles", async () => {
@@ -100,7 +143,7 @@ test("the whole NOVA bundle compiles", async () => {
   assert.doesNotThrow(() => new vmModule.Script(buildNovaUserscript(), { filename: "BTR-NOVA.user.js" }));
 });
 
-test("same-realm NOVA bridge initializes one session and seven manager menus", async () => {
+test("same-realm NOVA bridge initializes one session and five manager menus", async () => {
   const { buildManagerRealmBridgeBootstrap, buildPageRealmBridgeBootstrap } = await import("../../scripts/nova/build.mjs");
   const doc = createBridgeDocument(true);
   const menus = new Map();
@@ -124,9 +167,8 @@ test("same-realm NOVA bridge initializes one session and seven manager menus", a
 
   assert.ok(session, "page realm created NOVA session");
   assert.equal(context.__BTR_NOVA_SESSION__, session, "repeated bridge installation does not create a second session");
-  assert.equal(menus.size, 7, "manager realm registered exactly seven commands once");
+  assert.equal(menus.size, 5, "manager realm registered exactly five commands once");
   assert.equal(session.flags.isEnabled("n9Telemetry"), false, "default preference remains off");
-  assert.equal(session.flags.isEnabled("controlledMode"), false, "the takeover switch starts off");
 });
 
 test("cross-realm NOVA bridge waits for page readiness and applies saved preference privately", async () => {
@@ -155,7 +197,7 @@ test("cross-realm NOVA bridge waits for page readiness and applies saved prefere
   vm.runInContext(injected(), pageContext);
   vm.runInContext(buildManagerRealmBridgeBootstrap(), managerContext);
   assert.equal(pageContext.__BTR_NOVA_SESSION__, undefined, "page session waits while document root is unavailable");
-  assert.equal(menus.size, 7, "manager menus are available before page initialization");
+  assert.equal(menus.size, 5, "manager menus are available before page initialization");
 
   doc.makeReady();
   doc.emit("DOMContentLoaded");
@@ -166,14 +208,14 @@ test("cross-realm NOVA bridge waits for page readiness and applies saved prefere
 
   vm.runInContext(injected(), pageContext);
   vm.runInContext(buildManagerRealmBridgeBootstrap(), managerContext);
-  assert.equal(menus.size, 7, "repeated bridge installation does not duplicate menus");
+  assert.equal(menus.size, 5, "repeated bridge installation does not duplicate menus");
   assert.ok(managerCommands.length >= 1);
   for (const detail of managerCommands) {
     assert.equal(typeof detail, "string", "bridge carries serialized primitive data only");
     const message = JSON.parse(detail);
     assert.deepEqual(Object.keys(message).sort(), ["command", "mac", "sequence", "v"]);
     assert.doesNotMatch(detail, new RegExp(COMMAND_KEY), "the command key never crosses the DOM");
-    assert.ok(["enable", "disable", "diagnostics", "export", "clear", "takeover-on", "takeover-off"].includes(message.command));
+    assert.ok(["enable", "disable", "diagnostics", "export", "clear"].includes(message.command));
     assert.doesNotMatch(detail, /https?:|token|cookie|authorization|etag|bvid|cid/i);
   }
 });
@@ -367,32 +409,19 @@ test("session starts disabled and creates no observer until explicit opt-in", ()
   assert.equal(documentListeners.has("visibilitychange"), false);
 });
 
-test("legacy session flag changes synchronously clear N1 state while N9 remains separate", () => {
+test("switching N9 off clears its trace, and only the first session gets the transport records", () => {
   const bridge = createTransportObserver({ root: globalThis });
-  {
-    const session = createSession({ document: null, clock: () => 12, transportBridge: bridge });
-    assert.deepEqual(Object.keys(session.transportObserver).sort(), ["clear", "snapshot", "sync"],
-      "session exposes only read/clear controls, not evidence-injection hooks");
-    assert.equal(session.flags.isEnabled("n1RouteIntelligence"), false);
-    assert.equal(session.telemetry.isEnabled(), false);
-    assert.equal(session.setFlag("n1RouteIntelligence", true), true);
-    assert.equal(session.transportObserver.snapshot().n1Requested, true);
-    assert.equal(session.transportObserver.snapshot().routeIntelligence.enabled, false);
-    assert.equal(session.transportObserver.snapshot().capabilities.automaticN1Ingestion, "disabled");
-    session.flags.set("n1RouteIntelligence", false);
-    assert.equal(session.transportObserver.snapshot().routeIntelligence.enabled, false);
-    assert.equal(session.flags.isEnabled("n9Telemetry"), false);
-    assert.equal(session.telemetry.isEnabled(), false);
-    session.flags.set("n1RouteIntelligence", true);
-    session.enable();
-    session.telemetry.record({ type: "playing" });
-    assert.equal(session.telemetry.snapshot().eventCount, 1);
-    session.disable();
-    assert.equal(session.telemetry.snapshot().eventCount, 0, "disabling N9 clears retained trace evidence");
-    assert.equal(session.flags.isEnabled("n1RouteIntelligence"), true, "N9 disable leaves independent N1 enabled");
-    assert.equal(createSession({ document: null, transportBridge: bridge }).transportObserver, null,
-      "a second session cannot connect to the same bridge");
-  }
+  const session = createSession({ document: null, clock: () => 12, transportBridge: bridge });
+  assert.deepEqual(Object.keys(session.transportObserver).sort(), ["clear", "snapshot", "sync"],
+    "session exposes only read/clear controls, not evidence-injection hooks");
+  assert.equal(session.telemetry.isEnabled(), false);
+  session.enable();
+  session.telemetry.record({ type: "playing" });
+  assert.equal(session.telemetry.snapshot().eventCount, 1);
+  session.disable();
+  assert.equal(session.telemetry.snapshot().eventCount, 0, "disabling N9 clears retained trace evidence");
+  assert.equal(createSession({ document: null, transportBridge: bridge }).transportObserver, null,
+    "a second session cannot connect to the same bridge");
 });
 
 test("userscript menu persists only an explicit local N9 preference", async () => {
@@ -421,7 +450,7 @@ test("userscript menu persists only an explicit local N9 preference", async () =
 
   assert.equal(session.summary().enabled, false);
   assert.equal(values.size, 0, "no preference is written until a user chooses a command");
-  assert.equal(commands.size, 7);
+  assert.equal(commands.size, 5);
   await commands.get("NOVA: Enable local N9 shadow telemetry")();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(session.summary().enabled, true);
@@ -430,48 +459,6 @@ test("userscript menu persists only an explicit local N9 preference", async () =
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(session.summary().enabled, false);
   assert.deepEqual([...values.entries()], [["n9TelemetryEnabled", false]]);
-  assert.equal(session.summary().takeover, false);
-  await commands.get("NOVA 接管（實驗）：開啟")();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(session.summary().takeover, true);
-  assert.equal(values.get("novaTakeoverEnabled"), true, "the switch is saved under its own key");
-  assert.equal(values.get("n9TelemetryEnabled"), false, "and leaves N9 as it was");
-  await commands.get("NOVA 接管（實驗）：關閉")();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(session.summary().takeover, false);
-  assert.equal(values.get("novaTakeoverEnabled"), false);
-});
-
-test("a saved takeover choice reaches the page session across realms, apart from N9", async () => {
-  const { buildManagerRealmBridgeBootstrap, buildPageRealmBridgeBootstrap, COMMAND_KEY_PLACEHOLDER } = await import("../../scripts/nova/build.mjs");
-  const doc = createBridgeDocument(true);
-  const menus = new Map();
-  const saved = [];
-  const pageContext = vm.createContext({
-    document: doc, ...CRYPTO_GLOBALS,
-    CustomEvent: class CustomEvent { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
-    __BTR_NOVA_FEATURE_FLAGS__: require("../../src/nova/feature-flags.js"),
-    __BTR_NOVA_TELEMETRY__: require("../../src/nova/telemetry.js"),
-    __BTR_NOVA_COMMAND_MAC__: require("../../src/nova/command-mac.js")
-  });
-  const managerContext = vm.createContext({
-    document: doc, ...CRYPTO_GLOBALS, __btrNovaCommandKey: COMMAND_KEY,
-    CustomEvent: class CustomEvent { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
-    GM: { getValue: async (key, fallback) => key === "novaTakeoverEnabled" ? true : fallback, setValue: async (key, value) => { saved.push([key, value]); } },
-    GM_registerMenuCommand(label, callback) { menus.set(label, callback); }
-  });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "../../src/nova/legacy-adapter.js"), "utf8"), pageContext);
-  vm.runInContext(buildPageRealmBridgeBootstrap().split(COMMAND_KEY_PLACEHOLDER).join(COMMAND_KEY), pageContext);
-  vm.runInContext(buildManagerRealmBridgeBootstrap(), managerContext);
-  await settle();
-  const session = pageContext.__BTR_NOVA_SESSION__;
-  assert.ok(session);
-  assert.equal(session.flags.isEnabled("controlledMode"), true, "the saved switch reaches the page");
-  assert.equal(session.flags.isEnabled("n9Telemetry"), false, "N9 keeps its own default");
-  menus.get("NOVA 接管（實驗）：關閉")();
-  await settle();
-  assert.equal(session.flags.isEnabled("controlledMode"), false);
-  assert.deepEqual(saved, [["novaTakeoverEnabled", false]]);
 });
 
 test("offline trace replay is deterministic and rejects sensitive or malformed data", () => {
@@ -524,7 +511,7 @@ test("N9 TTL and byte-pressure eviction retain exact accounting and oldest order
   assert.equal(telemetry.exportJSONL(),"");
 });
 
-test("only commands with a valid MAC under this page load's key count, and the takeover control is on no page-reachable object", async () => {
+test("only commands with a valid MAC under this page load's key count, and a replay does not", async () => {
   const { buildManagerRealmBridgeBootstrap, buildPageRealmBridgeBootstrap, COMMAND_KEY_PLACEHOLDER } = await import("../../scripts/nova/build.mjs");
   const doc = createBridgeDocument(true);
   const menus = new Map();
@@ -549,7 +536,7 @@ test("only commands with a valid MAC under this page load's key count, and the t
   await settle();
   const session = pageContext.__BTR_NOVA_SESSION__;
   assert.ok(session);
-  assert.equal(session.flags.isEnabled("controlledMode"), false);
+  assert.equal(session.flags.isEnabled("n9Telemetry"), false);
   assert.equal(pageContext.__BTR_NOVA_PAGE_BRIDGE__.commandAuth, "ready");
 
   // A page script dispatching the manager's event.
@@ -559,12 +546,12 @@ test("only commands with a valid MAC under this page load's key count, and the t
     const key = await crypto.subtle.importKey("raw", Buffer.from(keyHex, "hex"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
     return Buffer.from(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`btr-nova-command|2|${command}|${sequence}`))).toString("hex");
   };
-  forge({ v: 2, command: "takeover-on", sequence: 50 });
-  forge({ v: 2, command: "takeover-on", sequence: 51, mac: "0".repeat(64) });
-  forge({ v: 2, command: "takeover-on", sequence: 52, mac: await macWith("f".repeat(64), "takeover-on", 52) });
-  forge({ v: 2, command: "takeover-on", sequence: 53, mac: await macWith(COMMAND_KEY, "enable", 53) });
-  forge({ v: 2, command: "takeover-on", sequence: 54, mac: await macWith(COMMAND_KEY, "takeover-on", 54), extra: true });
-  forge({ v: 1, command: "takeover-on", nonce: COMMAND_KEY });
+  forge({ v: 2, command: "enable", sequence: 50 });
+  forge({ v: 2, command: "enable", sequence: 51, mac: "0".repeat(64) });
+  forge({ v: 2, command: "enable", sequence: 52, mac: await macWith("f".repeat(64), "enable", 52) });
+  forge({ v: 2, command: "enable", sequence: 53, mac: await macWith(COMMAND_KEY, "clear", 53) });
+  forge({ v: 2, command: "enable", sequence: 54, mac: await macWith(COMMAND_KEY, "enable", 54), extra: true });
+  forge({ v: 1, command: "enable", nonce: COMMAND_KEY });
   // A page script that replaces WebCrypto's verify after BTR started gains nothing: the bridge
   // does not use WebCrypto at all.
   crypto.subtle.verify = async () => true;
@@ -572,33 +559,28 @@ test("only commands with a valid MAC under this page load's key count, and the t
     forge({ v: 2, command: "enable", sequence: 60, mac: "1".repeat(64) });
     await settle();
   } finally { delete crypto.subtle.verify; }
-  assert.equal(session.flags.isEnabled("controlledMode"), false, "a forged command does not turn the switch on");
-  assert.equal(session.flags.isEnabled("n9Telemetry"), false, "nor N9");
-
-  assert.equal(session.setTakeover, undefined, "the session a page can reach has no takeover setter");
-  assert.equal(session.flags.setControlledMode, undefined, "nor do its flags");
+  assert.equal(session.flags.isEnabled("n9Telemetry"), false, "a forged command changes nothing");
   assert.equal(pageContext.__BTR_NOVA_TRANSPORT_BRIDGE__, undefined);
   assert.equal(pageContext.__btrNovaCommandKey, undefined, "the key is not a page global");
 
-  menus.get("NOVA 接管（實驗）：開啟")();
+  menus.get("NOVA: Enable local N9 shadow telemetry")();
   await settle();
-  assert.equal(session.flags.isEnabled("controlledMode"), true, "the user's menu choice still works");
+  assert.equal(session.flags.isEnabled("n9Telemetry"), true, "the user's menu choice still works");
   const accepted = sent.at(-1);
   assert.doesNotMatch(accepted, new RegExp(COMMAND_KEY), "the key never crosses the DOM");
-  menus.get("NOVA 接管（實驗）：關閉")();
+  menus.get("NOVA: Disable local N9 shadow telemetry")();
   await settle();
-  assert.equal(session.flags.isEnabled("controlledMode"), false);
+  assert.equal(session.flags.isEnabled("n9Telemetry"), false);
   // Replaying the earlier, genuinely signed "on" command counts for nothing.
   forge(accepted);
   await settle();
-  assert.equal(session.flags.isEnabled("controlledMode"), false, "a replayed command is refused");
+  assert.equal(session.flags.isEnabled("n9Telemetry"), false, "a replayed command is refused");
   // Nor can a repeated ready event make the manager send its saved choices again.
   const before = sent.length;
   doc.dispatchEvent(new CustomEvent("btr-nova-page-ready", { detail: JSON.stringify({ v: 2, ready: true }) }));
   await settle();
   assert.equal(sent.length, before, "only the first ready counts");
 });
-
 
 test("manager metadata contains just the current script header and matches both bundles", async () => {
   const { buildNovaUserscript, NOVA_VERSION, root } = await import("../../scripts/nova/build.mjs");

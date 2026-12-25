@@ -1,5 +1,5 @@
 "use strict";
-// What a page script running after BTR can try against the takeover switch. The NOVA modules
+// What a page script running after BTR can try against NOVA's signed commands. The NOVA modules
 // are loaded inside the page context, as in the bundle, so prototype patches reach them.
 // From an independent review of 0.7.3 (2026-12-09) and the follow-up checks it prompted.
 const test = require("node:test");
@@ -57,13 +57,13 @@ async function setup({ ready = true } = {}) {
   });
   vm.runInContext(buildManagerRealmBridgeBootstrap(), manager);
   await settle();
-  const takeover = () => page.__BTR_NOVA_SESSION__?.flags.isEnabled("controlledMode") === true;
-  return { doc, page, menus, takeover, on: () => menus.get("NOVA 接管（實驗）：開啟")(), off: () => menus.get("NOVA 接管（實驗）：關閉")() };
+  const enabled = () => page.__BTR_NOVA_SESSION__?.flags.isEnabled("n9Telemetry") === true;
+  return { doc, page, menus, enabled, on: () => menus.get("NOVA: Enable local N9 shadow telemetry")(), off: () => menus.get("NOVA: Disable local N9 shadow telemetry")() };
 }
 
 test("a second installPageBridge from a page script, with its own root, crypto and key, gets nowhere", async () => {
   const h = await setup();
-  assert.equal(h.takeover(), false);
+  assert.equal(h.enabled(), false);
   // The reviewer's exploit: a fake root whose crypto accepts every MAC, adopting the real session.
   const result = vm.runInContext(`(() => {
     let captured = null;
@@ -79,16 +79,16 @@ test("a second installPageBridge from a page script, with its own root, crypto a
       },
       commandKey: "00".repeat(32)
     });
-    if (captured) captured({ detail: JSON.stringify({ v: 2, command: "takeover-on", sequence: 1, mac: "a".repeat(64) }) });
+    if (captured) captured({ detail: JSON.stringify({ v: 2, command: "enable", sequence: 1, mac: "a".repeat(64) }) });
     return { sameBridge: returned === __BTR_NOVA_PAGE_BRIDGE__, captured: Boolean(captured) };
   })()`, h.page);
   await settle();
-  assert.equal(h.takeover(), false, "the takeover switch stays off");
+  assert.equal(h.enabled(), false, "telemetry stays off");
   assert.equal(result.captured, false, "no second command listener was installed");
   assert.equal(result.sameBridge, true, "a later install returns the bridge BTR installed");
   h.on();
   await settle();
-  assert.equal(h.takeover(), true, "the user's menu still reaches the real session");
+  assert.equal(h.enabled(), true, "the user's menu still reaches the real session");
 });
 
 test("writing the page bridge's session field does not redirect the user's commands", async () => {
@@ -96,56 +96,25 @@ test("writing the page bridge's session field does not redirect the user's comma
   vm.runInContext(`try { __BTR_NOVA_PAGE_BRIDGE__.session = { enable() {}, disable() {}, clear() {} }; } catch (_error) {}`, h.page);
   h.on();
   await settle();
-  assert.equal(h.takeover(), true, "the command reached the session the bridge created");
+  assert.equal(h.enabled(), true, "the command reached the session the bridge created");
   assert.equal(h.page.__BTR_NOVA_PAGE_BRIDGE__.session, h.page.__BTR_NOVA_SESSION__);
 });
 
-test("a patched Set.prototype.has cannot turn a shadow-flag call into the takeover switch", async () => {
-  const h = await setup();
-  vm.runInContext(`(() => {
-    const original = Set.prototype.has;
-    Set.prototype.has = function () { return true; };
-    try { __BTR_NOVA_SESSION__.flags.set("controlledMode", true); }
-    finally { Set.prototype.has = original; }
-  })()`, h.page);
-  assert.equal(h.takeover(), false);
-});
-
-test("a page that patches WeakMap before the session is created captures no takeover setter", async () => {
-  const h = await setup({ ready: false });
-  vm.runInContext(`globalThis.capturedFunctions = [];
-    for (const name of ["set", "get"]) {
-      const original = WeakMap.prototype[name];
-      WeakMap.prototype[name] = function (key, value) {
-        if (typeof value === "function") capturedFunctions.push(value);
-        const result = original.call(this, key, value);
-        if (typeof result === "function") capturedFunctions.push(result);
-        return result;
-      };
-    }`, h.page);
-  h.doc.makeReady();
-  h.doc.emit("DOMContentLoaded");
-  await settle();
-  assert.ok(h.page.__BTR_NOVA_SESSION__, "the session was created after the patch");
-  vm.runInContext(`for (const capture of capturedFunctions) { try { capture(true); } catch (_error) {} }`, h.page);
-  assert.equal(h.takeover(), false);
-});
-
-test("the takeover menu applies at once: no promise lies between the manager and the page", async () => {
+test("a menu command applies at once: no promise lies between the manager and the page", async () => {
   const h = await setup();
   h.on();
-  assert.equal(h.takeover(), true, "applied in the click's own turn");
+  assert.equal(h.enabled(), true, "applied in the click's own turn");
   h.off();
-  assert.equal(h.takeover(), false);
+  assert.equal(h.enabled(), false);
   assert.equal(h.page.__BTR_NOVA_PAGE_BRIDGE__.commandAuth, "ready");
 });
 
-test("a patched Object.hasOwn cannot switch an enabled takeover off", async () => {
+test("a patched Object.hasOwn cannot switch an enabled flag off", async () => {
   const h = await setup();
   h.on();
-  assert.equal(h.takeover(), true);
+  assert.equal(h.enabled(), true);
   vm.runInContext(`Object.hasOwn = () => false;`, h.page);
-  assert.equal(h.takeover(), true, "isEnabled uses the hasOwn captured at load");
+  assert.equal(h.enabled(), true, "isEnabled uses the hasOwn captured at load");
 });
 
 test("Object.freeze replaced before a deferred session is created leaves its flags frozen", async () => {
@@ -155,7 +124,7 @@ test("Object.freeze replaced before a deferred session is created leaves its fla
   h.doc.emit("DOMContentLoaded");
   await settle();
   vm.runInContext(`try { __BTR_NOVA_SESSION__.flags.isEnabled = () => true; } catch (_error) {}`, h.page);
-  assert.equal(h.takeover(), false);
+  assert.equal(h.enabled(), false);
   assert.equal(Object.isFrozen(h.page.__BTR_NOVA_SESSION__.flags), true);
   assert.equal(Object.isFrozen(h.page.__BTR_NOVA_SESSION__), true);
 });

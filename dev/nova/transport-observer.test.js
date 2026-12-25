@@ -179,33 +179,28 @@ test("returned thenables are passed through without Promise inspection", () => {
   assert.equal(thenReads, 0);
 });
 
-function connectedHarness({ ect = "4g", n9 = true, takeover = false } = {}) {
+function connectedHarness({ ect = "4g", n9 = true } = {}) {
   let observer = null;
-  let advisor = null;
   const factory = Object.freeze({
-    registerAttemptObserver(fn) { if (observer) return false; observer = fn; return true; },
-    registerRouteAdvisor(fn) { if (advisor) return false; advisor = fn; return true; }
+    registerAttemptObserver(fn) { if (observer) return false; observer = fn; return true; }
   });
   const connection = { effectiveType: ect };
   const root = { __BILI_IDM_DOWNLOADER_FACTORY__: factory, navigator: { connection }, document: null };
   const flags = createFeatureFlags();
   if (n9) flags.set("n9Telemetry", true);
-  if (takeover) flags.setControlledMode(true);
   const telemetry = createTelemetry({ enabled: n9 });
-  // A fixed draw keeps N1's Thompson sampling at the middle of each posterior.
-  const bridge = createTransportObserver({ root, schedule: (callback) => callback(), random: () => 0.5 });
+  const bridge = createTransportObserver({ root, schedule: (callback) => callback() });
   bridge.install();
   const session = bridge.connect({ flags, telemetry });
   assert.equal(bridge.connect({ flags: { isEnabled: () => true }, telemetry }), null, "connect works once");
-  const advise = (request) => advisor(Object.freeze({ generation: 1, kind: "video", pieceBytes: 524288, ...request }));
   const send = (record) => observer(Object.freeze({
     generation: 1, attempt: 1, kind: "video", role: "primary", copyIndex: 0, host: "upos-sz-mirrorali.bilivideo.com",
     status: 206, outcome: "success", errorName: "", bytes: 524288, pieceBytes: 524288, firstByteMs: 80, elapsedMs: 200, ...record
   }));
-  return { session, telemetry, flags, send, advise, connection };
+  return { session, telemetry, flags, send, connection };
 }
 
-test("downloader attempts reach N9 as route aliases and teach N1, in shadow only", () => {
+test("downloader attempts reach N9 as route aliases only", () => {
   const { session, telemetry, send } = connectedHarness();
   const fast = "upos-sz-mirrorali.bilivideo.com", slow = "upos-sz-mirrorhw.bilivideo.com";
   let attempt = 0;
@@ -225,10 +220,8 @@ test("downloader attempts reach N9 as route aliases and teach N1, in shadow only
   assert.equal(snapshot.active, true);
   assert.equal(snapshot.routeCount, 2);
   assert.equal(snapshot.transferCount, attempt);
-  assert.ok(snapshot.routeIntelligence.recordCount > 0, "N1 accepted real-shaped attempts");
-  assert.equal(snapshot.counts.n1Accepted, attempt - 1, "only the cut-off hedge copy stays out of N1");
-  assert.ok(snapshot.n1Comparison.modelProposals > 0, "N1 proposed once it had samples");
-  assert.ok(snapshot.n1Comparison.agreements + snapshot.n1Comparison.disagreements === snapshot.n1Comparison.modelProposals);
+  assert.equal(snapshot.counts.n2Accepted, 12, "N2 learns from completed first copies");
+  assert.equal(snapshot.byRole.hedge.attempts, 2);
   const events = telemetry.snapshot().events.filter((event) => event.type === "network_sample");
   assert.equal(events.length, attempt);
   assert.deepEqual([...new Set(events.map((event) => event.route_id))].sort(), ["route_1", "route_2"]);
@@ -245,9 +238,9 @@ test("nothing is kept while N9 is off, a late attempt from the previous player i
 
   const { session, flags, send } = connectedHarness();
   send({ generation: 2, attempt: 1 });
-  const learned = session.snapshot().counts.n1Accepted;
+  const learned = session.snapshot().counts.n2Accepted;
   send({ generation: 1, attempt: 9 });
-  assert.equal(session.snapshot().counts.n1Accepted, learned);
+  assert.equal(session.snapshot().counts.n2Accepted, learned);
   assert.equal(session.snapshot().counts.late, 1);
   send({ generation: 2, attempt: 2, host: "Bad Host/with?query" });
   assert.equal(session.snapshot().transferCount, 2, "a malformed record is ignored");
@@ -257,12 +250,10 @@ test("nothing is kept while N9 is off, a late attempt from the previous player i
   assert.equal(session.snapshot().routeCount, 0);
 });
 
-test("without a known network type N1 learns in its own unknown group and N9 still records", () => {
+test("without a known network type N9 still records, in an unknown group", () => {
   const { session, telemetry, send } = connectedHarness({ ect: null });
   send({});
-  assert.equal(session.snapshot().counts.n1NoEct, 1, "counted as observed without a network type");
   assert.equal(session.snapshot().ectBucket, "unknown");
-  assert.equal(session.snapshot().routeIntelligence.recordCount, 1, "and still learned");
   assert.equal(telemetry.snapshot().events.filter((event) => event.type === "network_sample").length, 1);
 });
 
@@ -288,79 +279,6 @@ test("N9 invalid network record cannot evict a full ring", () => {
   assert.equal(after.estimatedBytes, before.estimatedBytes);
   assert.deepEqual(after.events.map((event) => event.sequence), [1, 2]);
 });
-test("with the takeover switch on, N1 orders the routes after a piece's first from what it learned, even with N9 off", () => {
-  const { session, telemetry, send, advise } = connectedHarness({ n9: false, takeover: true });
-  const fast = "upos-sz-mirrorali.bilivideo.com", slow = "upos-sz-mirrorhw.bilivideo.com", unseen = "upos-sz-mirrorcos.bilivideo.com";
-  assert.equal(advise({ hosts: [slow, fast] }), null, "nothing learned yet keeps BTR's order");
-  let attempt = 0;
-  for (let round = 0; round < 6; round += 1) {
-    send({ attempt: ++attempt, host: fast, elapsedMs: 150 });
-    send({ attempt: ++attempt, host: slow, elapsedMs: 900 });
-  }
-  assert.deepEqual(advise({ hosts: [slow, fast] }), [1, 0], "the faster route goes first");
-  assert.deepEqual(advise({ hosts: [fast, slow] }), [0, 1], "an order N1 agrees with stays as it is");
-  // An unmeasured route is a barrier: N1 has nothing to compare it with, so no measured route
-  // moves past it, while measured routes on one side of it are still ordered among themselves.
-  assert.deepEqual(advise({ hosts: [slow, unseen, fast] }), [0, 1, 2], "no measured route moves past an unmeasured one");
-  assert.deepEqual(advise({ hosts: [slow, fast, unseen] }), [1, 0, 2], "measured routes before it are still ordered");
-  const snapshot = session.snapshot();
-  assert.equal(snapshot.takeover.enabled, true);
-  assert.equal(snapshot.takeover.available, true);
-  assert.equal(snapshot.takeover.asked, 5);
-  assert.equal(snapshot.takeover.applied, 2);
-  assert.equal(snapshot.takeover.unchanged, 2);
-  assert.equal(snapshot.takeover.hedgeTargetChanged, 2);
-  assert.equal(snapshot.takeover.fallbacks.not_learned_yet, 1);
-  assert.equal(snapshot.capabilities.routeOrderControl, "takeover_switch");
-  assert.equal(snapshot.byRole.primary.attempts, 12);
-  assert.equal(snapshot.byRole.primary.meanSuccessMs, 525);
-  assert.ok(snapshot.bufferForecast.sampleCount > 0, "N2 learned delivery times from the same attempts");
-  assert.equal(telemetry.snapshot().eventCount, 0, "with N9 off nothing is kept for export");
-  assert.doesNotMatch(JSON.stringify(snapshot), /bilivideo|mirror|upos|https?:/);
-});
-
-test("the takeover advisor answers nothing while the switch is off and keeps BTR's order for anything it cannot use", () => {
-  const off = connectedHarness();
-  off.send({});
-  assert.equal(off.advise({ hosts: ["a.example", "b.example"] }), null);
-  assert.equal(off.session.snapshot().takeover.asked, 0, "the switch off asks N1 nothing");
-
-  const { session, send, advise, flags } = connectedHarness({ takeover: true });
-  const fast = "upos-sz-mirrorali.bilivideo.com", slow = "upos-sz-mirrorhw.bilivideo.com";
-  for (let attempt = 1; attempt <= 8; attempt += 1) send({ attempt, host: attempt % 2 ? fast : slow, elapsedMs: attempt % 2 ? 150 : 900 });
-  assert.equal(advise({ generation: 2, hosts: [slow, fast] }), null);
-  assert.equal(advise({ hosts: [slow, "bad host/x?y=1"] }), null);
-  assert.equal(advise({ hosts: [slow, slow] }), null);
-  assert.equal(advise({ kind: "meta", hosts: [slow, fast] }), null);
-  const fallbacks = session.snapshot().takeover.fallbacks;
-  assert.equal(fallbacks.other_player, 1);
-  assert.equal(fallbacks.invalid_request, 2);
-  assert.equal(fallbacks.single_route, 1);
-  assert.deepEqual(advise({ hosts: [slow, fast] }), [1, 0]);
-  flags.setControlledMode(false);
-  session.sync();
-  assert.equal(session.snapshot().takeover.enabled, false);
-  assert.equal(advise({ hosts: [slow, fast] }), null, "turning the switch off returns at once to BTR's order");
-  assert.ok(session.snapshot().transferCount > 0, "N9 still on keeps what was learned");
-  flags.set("n9Telemetry", false);
-  session.sync();
-  assert.equal(session.snapshot().transferCount, 0, "with both off everything learned is forgotten");
-});
-
-test("without a network type the switch orders from the unknown group, which never mixes with 4g", () => {
-  const { session, send, advise, connection } = connectedHarness({ ect: null, takeover: true });
-  const fast = "upos-sz-mirrorali.bilivideo.com", slow = "upos-sz-mirrorhw.bilivideo.com";
-  let attempt = 0;
-  for (let round = 0; round < 6; round += 1) {
-    send({ attempt: ++attempt, host: fast, elapsedMs: 150 });
-    send({ attempt: ++attempt, host: slow, elapsedMs: 900 });
-  }
-  assert.deepEqual(advise({ hosts: [slow, fast] }), [1, 0], "learned without a network type, used without one");
-  connection.effectiveType = "4g";
-  assert.equal(advise({ hosts: [slow, fast] }), null, "a 4g group with nothing learned keeps BTR's order");
-  assert.equal(session.snapshot().takeover.fallbacks.no_ect, undefined, "a missing type is no longer a reason to stop");
-});
-
 test("N2 forecasts from the page's video element and the delivery times it learned", () => {
   let observer = null;
   const video = { paused: false, seeking: false, readyState: 4, playbackRate: 1, currentTime: 10,
@@ -384,14 +302,9 @@ test("N2 forecasts from the page's video element and the delivery times it learn
   assert.equal(forecast.now.commonPlayableBufferSeconds, 2);
   assert.equal(forecast.now.riskKind, "uncalibrated_success_duration_proxy", "2 s of buffer is inside the 5 s horizon, so the learned times decide");
   assert.equal(forecast.now.successDurationProxy, (0.5 / 11) * 2 > 1 ? 1 : Math.round((0.5 / 11) * 2 * 1000) / 1000);
-  assert.equal(snapshotCapabilities(session), "unavailable", "an older downloader without the advisor cannot be taken over");
   video.paused = true;
   assert.ok(session.snapshot().bufferForecast.now.reasonCodes.includes("n2.hidden_or_paused"));
 });
-
-function snapshotCapabilities(session) {
-  return session.snapshot().capabilities.routeOrderControl;
-}
 
 test("a second connect, such as from a page script, gets nothing and leaves the first session fed", () => {
   const { session, send } = connectedHarness();
@@ -399,18 +312,3 @@ test("a second connect, such as from a page script, gets nothing and leaves the 
   assert.equal(session.snapshot().transferCount, 1);
 });
 
-test("a hedge or retry that times out, fails to connect or gets a 5xx teaches N1 its route failed", () => {
-  const { session, send } = connectedHarness({ takeover: true });
-  send({ attempt: 1 });
-  const before = session.snapshot().counts;
-  send({ attempt: 2, role: "hedge", copyIndex: 1, status: 0, outcome: "timeout", errorName: "TimeoutError", bytes: 0, firstByteMs: null });
-  send({ attempt: 3, role: "retry", status: 0, outcome: "network-error", errorName: "TypeError", bytes: 0, firstByteMs: null });
-  send({ attempt: 4, role: "last_chance", status: 503, outcome: "http-refused", bytes: 0 });
-  send({ attempt: 5, role: "hedge", copyIndex: 1, status: 0, outcome: "abort", errorName: "AbortError", bytes: 0, firstByteMs: null });
-  send({ attempt: 6, role: "retry", elapsedMs: 300 });
-  const after = session.snapshot().counts;
-  assert.equal(after.n1Accepted - before.n1Accepted, 4, "three failures and the retry's timing; the cut-off copy stays out");
-  assert.equal(after.n1Rejected, before.n1Rejected);
-  assert.equal(after.n2Accepted, before.n2Accepted, "a retry's time is not a first delivery for N2");
-  assert.equal(session.snapshot().byRole.retry.attempts, 2);
-});

@@ -27,7 +27,7 @@
 
   // bridge.js DEFAULTS, the stored settings before anything is changed: Settings marks every
   // value that differs with *. dev/diagnostic-report-test.js checks that the two stay equal.
-  const DEFAULTS = Object.freeze({ enabled: true, liveEnabled: false, episodeEnabled: true, blockInternational: false, bufferAheadSeconds: 45, secondaryBuffer: false, audioAcceleration: true, smoothQualitySwitch: true, autoQualityMax: 0, theme: "auto", concurrency: 8, autoConcurrency: true, takeover: "full", mode: "mainland", customHosts: Object.freeze([]), floatingButton: true, floatingButtonLeft: null, floatingButtonTop: null, guideDone: false });
+  const DEFAULTS = Object.freeze({ enabled: true, liveEnabled: false, episodeEnabled: true, startFromZero: false, blockInternational: false, bufferAheadSeconds: 45, secondaryBuffer: false, audioAcceleration: true, smoothQualitySwitch: true, autoQualityMax: 0, theme: "auto", concurrency: 8, autoConcurrency: true, takeover: "full", mode: "mainland", customHosts: Object.freeze([]), floatingButton: true, floatingButtonLeft: null, floatingButtonTop: null, guideDone: false });
 
   // English names of Bilibili's quality ids; the player's own labels are Chinese (1080P 60帧).
   const QUALITY_LABELS = Object.freeze({ 127: "8K", 126: "Dolby Vision", 125: "HDR", 120: "4K", 116: "1080P60", 112: "1080P+", 80: "1080P", 74: "720P60", 64: "720P", 32: "480P", 16: "360P", 6: "240P" });
@@ -50,6 +50,7 @@
     [/播放器任务已取消/g, "player task cancelled"],
     [/播放任务已取消/g, "session cancelled"],
     [/播放清单请求已取消/g, "playlist request cancelled"],
+    [/播放清单请求超时/g, "playlist request timed out"],
     [/已经跳到新的位置/g, "seeked elsewhere"],
     [/播放内核发生错误/g, "player core failed"],
     [/B ?站原生播放器正在切换媒体源/g, "Bilibili's player is switching sources"],
@@ -516,6 +517,10 @@
     const viewport = text(env?.viewport);
     return pairs([
       ["btr", btr ? `${word(btr.version)} ${word(btr.channel)} (${word(btr.host)})` : "n/a"],
+      ["nova", word(btr?.nova)],
+      ["engine used", word(c.video?.actualTakeover)],
+      // The mode's name; "none" without a Region Companion.
+      ["region", btr ? ["off", "hkmt", "mainland"].includes(btr.region) ? btr.region : "none" : "n/a"],
       ["other build", btr ? other ? `${other} (enabled, not running)` : "none" : "n/a"],
       ["manager", btr ? manager || (btr.host === "desktop" ? "none" : "n/a") : "n/a"],
       ["browser", sentence(env?.userAgent, 400) || "n/a"],
@@ -570,6 +575,7 @@
       ["smooth switching", flag("smoothQualitySwitch")],
       ["auto quality limit", !s || num(s.autoQualityMax) === null ? "n/a" : mark(s.autoQualityMax ? QUALITY_LABELS[s.autoQualityMax] || count(s.autoQualityMax) : "none", "autoQualityMax")],
       ["episodes", flag("episodeEnabled")],
+      ["start from zero", flag("startFromZero")],
       ["live", flag("liveEnabled")],
       ["block international", flag("blockInternational")]
     ]);

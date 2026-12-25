@@ -14,7 +14,7 @@ test("HMAC-SHA256 matches RFC 4231 test cases 1 and 2", () => {
 test("command tags match node:crypto for random keys, commands and sequences, across block sizes", () => {
   for (let round = 0; round < 300; round += 1) {
     const key = crypto.randomBytes(32).toString("hex");
-    const command = ["enable", "takeover-on", "x".repeat(round % 140)][round % 3];
+    const command = ["enable", "disable", "x".repeat(round % 140)][round % 3];
     const sequence = round * 7919 + 1;
     const expected = crypto.createHmac("sha256", Buffer.from(key, "hex"))
       .update(`btr-nova-command|2|${command}|${sequence}`).digest("hex");
@@ -27,16 +27,16 @@ test("command tags match node:crypto for random keys, commands and sequences, ac
 test("verify refuses another key, command, sequence or a changed digit, and bad input", () => {
   const key = "0123456789abcdef".repeat(4);
   const mac = createCommandMac(key);
-  const good = mac.tag("takeover-on", 5);
-  assert.equal(mac.verify("takeover-on", 5, good), true);
-  assert.equal(createCommandMac("f".repeat(64)).verify("takeover-on", 5, good), false);
-  assert.equal(mac.verify("takeover-off", 5, good), false);
-  assert.equal(mac.verify("takeover-on", 6, good), false);
-  assert.equal(mac.verify("takeover-on", 5, (good[0] === "0" ? "1" : "0") + good.slice(1)), false);
-  assert.equal(mac.verify("takeover-on", 5, good.toUpperCase()), false);
-  assert.equal(mac.verify("takeover-on", 5, good.slice(1)), false);
-  assert.equal(mac.verify("takeover-on", 5, { length: 64 }), false);
-  assert.equal(mac.verify("takeover-on", "5", good), false);
+  const good = mac.tag("enable", 5);
+  assert.equal(mac.verify("enable", 5, good), true);
+  assert.equal(createCommandMac("f".repeat(64)).verify("enable", 5, good), false);
+  assert.equal(mac.verify("disable", 5, good), false);
+  assert.equal(mac.verify("enable", 6, good), false);
+  assert.equal(mac.verify("enable", 5, (good[0] === "0" ? "1" : "0") + good.slice(1)), false);
+  assert.equal(mac.verify("enable", 5, good.toUpperCase()), false);
+  assert.equal(mac.verify("enable", 5, good.slice(1)), false);
+  assert.equal(mac.verify("enable", 5, { length: 64 }), false);
+  assert.equal(mac.verify("enable", "5", good), false);
   assert.equal(mac.tag("é", 1), "", "non-ASCII text is refused");
   assert.equal(mac.tag("x".repeat(300), 1), "", "over-long text is refused");
   for (const bad of [null, "", "0".repeat(63), "0".repeat(65), "G".repeat(64), "A".repeat(64)]) {

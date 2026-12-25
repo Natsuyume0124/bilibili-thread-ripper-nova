@@ -10,7 +10,6 @@
 //      segments, and reports aggregated threads/speed/count (and native HLS) to the parent.
 // Pass --webkit locally to run the same test under WebKit.
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { chromium, webkit, selectors } = require("playwright");
@@ -18,9 +17,8 @@ const { chromium, webkit, selectors } = require("playwright");
 const root = path.resolve(__dirname, "..");
 
 (async () => {
-  const version = fs.readFileSync(path.join(root, "CHANGELOG.md"), "utf8").match(/^## \[(\d+\.\d+\.\d+\.\d+)\]/m)[1];
-  const { buildUserscript } = await import(pathToFileURL(path.join(root, "scripts/build.mjs")).href);
-  const script = buildUserscript(version);
+  const { buildNovaUserscript } = await import(pathToFileURL(path.join(root, "scripts/nova/build.mjs")).href);
+  const script = buildNovaUserscript();
 
   // Two isolated content-script worlds: one with no unsafeWindow (Safari Userscripts),
   // and one where unsafeWindow === window in the isolated world.

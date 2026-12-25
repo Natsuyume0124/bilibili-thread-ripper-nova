@@ -89,18 +89,68 @@ test("a refused switch keeps the page and says why", async () => {
   assert.match(region.describe(), /另一個擴充功能或管理政策/);
 });
 
-test("the first playback through an active route reports it healthy, once", async () => {
+test("an ordinary video says nothing about the route; an episode reports it healthy, once", async () => {
   const win = fakeWindow();
   const state = companion(win);
   const region = createRegionControl({ root: win, timeoutMs: 500, reload: () => {} });
-  state.mode = "mainland";
+  Object.assign(state, { mode: "mainland", health: "unverified" });
   await region.refresh();
   const ready = { channel: "__BILI_RANGE_ACCELERATOR_V1__", type: "stats", payload: { playerState: "ready" } };
   win.deliverFrom(win, ORIGIN, ready);
   win.deliverFrom(win, ORIGIN, ready);
   await settle(20);
+  assert.deepEqual(state.healthReports, []);
+  assert.match(region.describe(), /路由：尚未驗證/);
+  // playback-start.js, once an episode's picture advances.
+  await region.report("healthy");
+  await region.report("healthy");
   assert.deepEqual(state.healthReports, ["healthy"]);
   assert.match(region.describe(), /路由：正常/);
+});
+
+// A Companion that always gives this status.
+function fixedCompanion(win, status) {
+  const reports = [];
+  win.addEventListener("message", ({ data }) => {
+    if (data?.channel !== CHANNEL || data.direction !== "page-to-companion") return;
+    if (data.operation === "health") reports.push(data.health);
+    win.postMessage({ channel: CHANNEL, direction: "companion-to-page", requestId: data.requestId, status: status(data) }, ORIGIN);
+  });
+  return reports;
+}
+
+test("a proxy that cannot be reached is not described as carrying the traffic", async () => {
+  const active = { regionMode: "mainland", availability: true, controlOwnership: "owned" };
+  for (const status of [{ ...active, health: "degraded", reason: "proxy", direct: true }, { ...active, health: "healthy", direct: true }, { ...active, health: "degraded" }]) {
+    const win = fakeWindow();
+    fixedCompanion(win, () => status);
+    const region = createRegionControl({ root: win, timeoutMs: 500 });
+    await region.refresh();
+    assert.match(region.describe(), /代理目前連不上，連到 B 站的連線可能是直連/);
+    assert.doesNotMatch(region.describe(), /代理已接管|連線經過第三方代理/);
+  }
+});
+
+test("a status without the newer fields, or with nonsense in them, still renders", async () => {
+  for (const extra of [{}, { reason: { a: 1 }, retryAfterMs: "x", direct: "yes" }]) {
+    const win = fakeWindow();
+    fixedCompanion(win, () => ({ regionMode: "hkmt", availability: true, health: "healthy", controlOwnership: "owned", ...extra }));
+    const region = createRegionControl({ root: win, timeoutMs: 500 });
+    await region.refresh();
+    assert.equal(region.describe(), "港澳台 · 代理已接管 · 路由：正常\nwww／api.bilibili.com 的連線經過第三方代理。");
+  }
+});
+
+test("a health report the Companion turns down is not repeated at once", async () => {
+  const win = fakeWindow();
+  const active = { regionMode: "mainland", availability: true, health: "unverified", controlOwnership: "owned" };
+  const reports = fixedCompanion(win, ({ operation }) => (operation === "health" ? { ...active, regionMode: "off", controlOwnership: "released" } : active));
+  const region = createRegionControl({ root: win, timeoutMs: 500 });
+  await region.refresh();
+  await region.report("healthy");
+  await region.report("healthy");
+  assert.equal(reports.length, 1);
+  assert.equal(region.mode(), "mainland");
 });
 
 test("episode ready signals alone cannot mark a stalled player healthy", async () => {

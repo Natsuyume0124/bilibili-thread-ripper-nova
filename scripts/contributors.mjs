@@ -6,7 +6,7 @@
 import { readFileSync, existsSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { root } from "./build.mjs";
+import { root } from "./nova/build.mjs";
 
 export const OUTPUT = "pics/contributors.svg";
 const SIZE = 64;

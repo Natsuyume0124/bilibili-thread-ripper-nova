@@ -17,3 +17,4 @@ Thumbs.db
 Desktop.ini
 *.log
 
+dist/userscript-test*.user.js

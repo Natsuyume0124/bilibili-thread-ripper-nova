@@ -1,5 +1,24 @@
 # NOVA experimental checkpoints
 
+## 0.9.0 Experimental — silent nodes, playback-first scheduling, live copies, steadier takeover
+
+- **The build's string patches are now source.** Every edit `scripts/nova/build.mjs` used to make lives in the file it changed; laid out as the 0.8.2 builder did, they reproduce the 0.8.2 file byte for byte. The baseline seal is retired. The N1 takeover switch and the unconnected N3–N7 modules are removed.
+- **Headers and index:** up to six addresses at 0/120/300/700/1100/1500 ms. A node that said nothing for a second while another copy won is asked last for a minute; host speeds of the last five minutes order startup only. Bilibili's primary address stays within the first three.
+- **Scheduling:** while a segment is due within 8 s, those due over a second later wait for it. Startup requests and requests without a deadline (compatibility mode) are never held.
+- **Live and replay:** a second copy starts on a failure, a late first byte, silence, or one at a time for a slow node. Timeouts cover the response headers. Only the caller's own abort is passed on; anything else falls back to the native fetch.
+- **Takeover:** playlist requests get 12 s, then 20 s (mainland routes keep 4.8/9 s); one new attempt after the network returns, at most every 30 s; nothing runs in unrelated frames.
+- **Region Companion 2026.12.25.0:** state survives the service worker, commands run one at a time, a chosen region skips the back-off, a non-fatal proxy error uses the direct route for five minutes. It must be reloaded by hand.
+- **Replay keeps a 6 s first-byte limit** instead of the live path's 2.5 s.
+- **Simulated medians against 0.8.2** (`dev/session-benchmark.js`, 24 paired seeds, not real pages): 1 MB/s line start 5.4 → 2.9 s, seek 7.6 → 4.3 s, stall 5.4 → 0 s; three silent nodes start 8.0 → 2.7 s, next video 7.6 → 1.3 s; healthy nodes seek 1.36 → 1.23 s. With half the nodes bad a quality change takes 2.6 → 2.3 s, but its p90 falls from 19.1 to 2.5 s.
+- **Costs:** filling the buffer 3.9 → 4.3 s with healthy nodes, 15.4 → 19.9 s at 1 MB/s, 15.9 → 19.3 s at 0.5 MB/s, 5.9 → 7.3 s with dead nodes; a quality change right after the fastest nodes slow down on a 0.7 MB/s line 3.7 → 5.9 s; in simulated live playback some cases with a failing node wait longer (p90 1.05 → 1.75 s).
+- **Automatic threads** end no higher than before on slow lines (mean at 1 MB/s 41 → 23, at 0.7 MB/s 48 → 17, 12 seeds).
+- **Limit:** episodes run in compatibility mode, without deadlines; the scheduling and header changes do not reach them.
+- **On bilibili.com** (Chrome, Tampermonkey 5.5.1, a fresh profile, signed out, 360p, one fast line, 12 loads each): start median 1.25 s in 0.8.2 and 1.09 s in 0.9.0, seek about 0.42 s in both, no errors. That is no measurable difference on this line. Installing over 0.8.2 is offered as an update and kept three changed settings.
+- Not verified: episodes, quality changes and the next video on real pages (they need an account), real live streams, a live proxy, Safari.
+- **Updates:** 0.9.0 keeps 0.8.3's update address, so managers with update checks on move from 0.8.3 to 0.9.0 by themselves.
+- [Install NOVA 0.9.0](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.9.0-experimental.user.js) · [Roll back to 0.8.3](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.3-experimental.user.js) with update checks off
+- SHA-256 of the 0.9.0 userscript is `8d5d86dc50b2e5337672a2b43548c301a274796ac1dadfc042f55726cc43d843`.
+
 ## 0.8.3 Experimental — userscript manager updates
 
 - Added fixed NOVA metadata and script URLs for userscript manager updates. Install once over 0.8.2 and enable update checks.

@@ -1,6 +1,6 @@
 "use strict";
 // The downloader's attempt records, as NOVA's observer receives them from upstream's downloader:
-// which copy each request was. N1 trusts only first tries and treats backups apart, so a role
+// which copy each request was. N2 learns from first tries only, so a role
 // reported wrongly (every request as "primary", say) would skew it without any other test failing.
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -52,7 +52,7 @@ async function download(behaviour, options) {
   const size = options.kind === "meta" ? 256 * KB : 32 * KB;
   const result = await downloader.downloadRange({ start: 0, end: size - 1, length: size }, resolver, options);
   await new Promise((resolve) => setTimeout(resolve, 0));
-  return { result, records: h.records, hooksAfterTurn: h.idm.registerRouteAdvisor(() => null) };
+  return { result, records: h.records, hooksAfterTurn: h.idm.registerAttemptObserver(() => {}) };
 }
 
 test("a first copy that hangs is reported as primary, and the copy that rescues it as a hedge", { timeout: 30000 }, async () => {

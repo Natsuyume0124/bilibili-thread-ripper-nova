@@ -14,10 +14,9 @@
   const hostApp = root.__BTR_PANEL_HOST__;
 
   const CHANNEL = "__BILI_RANGE_ACCELERATOR_V1__";
-  // Which script this is: the released one, or the Canary built from main.
-  const SCRIPT_CHANNEL = "__BTR_CHANNEL__" === "canary" ? "canary" : "stable";
-  const CHANNEL_NAMES = { stable: "正式版", canary: "Canary" };
-  // Set by the other of the two scripts when both are switched on (see loader.js).
+  const SCRIPT_CHANNEL = "nova";
+  const CHANNEL_NAMES = { stable: "原版 BTR", canary: "原版 BTR Canary", nova: "NOVA" };
+  // Set by a plain BTR script when it is switched on beside this one (see loader.js).
   const otherScript = () => document.documentElement?.getAttribute("data-btr-also-running") || "";
   const HOST_ID = "__bilibili_thread_ripper_settings__";
   const DIALOG_ID = "__bilibili_thread_ripper_settings_dialog__";
@@ -25,7 +24,7 @@
   const GUIDE_ID = "__bilibili_thread_ripper_guide__";
   // The switches of 高级设置: the control's id, the setting it keeps, and whether that setting
   // is on until someone switches it off.
-  const SWITCHES = [["auto-concurrency", "autoConcurrency", false], ["secondary-buffer", "secondaryBuffer", false],
+  const SWITCHES = [["nova-start-zero", "startFromZero", false], ["auto-concurrency", "autoConcurrency", false], ["secondary-buffer", "secondaryBuffer", false],
     ["audio-acceleration", "audioAcceleration", true], ["smooth-quality-switch", "smoothQualitySwitch", true],
     ["episode-enabled", "episodeEnabled", true], ["live-enabled", "liveEnabled", false],
     ["block-international", "blockInternational", false], ["floating-button", "floatingButton", true]];
@@ -40,7 +39,8 @@
   };
   const MAX_CUSTOM_HOSTS = 32;
   const HOST_GROUPS = [["大陆节点", cdn.MAINLAND_HOSTS], ["海外节点", cdn.OVERSEAS_HOSTS]];
-  const PROJECT_URL = "https://github.com/MrTangLuyao/Bilibili-thread-ripper";
+  const PROJECT_URL = "__NOVA_REPOSITORY__";
+  const UPSTREAM_URL = "https://github.com/MrTangLuyao/Bilibili-thread-ripper";
   // GitHub's mark.
   const GITHUB_ICON = `<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path></svg>`;
   // The script's own icon, icons/icon-128.png (dev/userscript-test.js checks the two stay the same).
@@ -119,9 +119,10 @@
         <div class="title">
           <div class="name">
             <h1>线程撕裂者</h1>
-            <span class="version">v__BTR_VERSION__${SCRIPT_CHANNEL === "canary" ? '<b class="canary">Canary</b>' : ""}</span>
+            <span class="version">v__NOVA_VERSION__ · BTR __BTR_VERSION__</span>
           </div>
-          <a id="github-link" class="github-link" href="${PROJECT_URL}" target="_blank" rel="noopener noreferrer" title="在 GitHub 上查看项目" aria-label="在 GitHub 上查看项目">${GITHUB_ICON}</a>
+          <a id="github-link" class="github-link" href="${PROJECT_URL}" target="_blank" rel="noopener noreferrer" title="在 GitHub 上查看 NOVA" aria-label="在 GitHub 上查看 NOVA">${GITHUB_ICON}</a>
+          <a id="upstream-link" class="upstream-link" href="${UPSTREAM_URL}" target="_blank" rel="noopener noreferrer" title="NOVA 改自 MrTangLuyao 的 Bilibili 线程撕裂者">原版</a>
           <button id="theme" class="theme-toggle" type="button" data-value="auto">${THEME_ICONS}</button>
         </div>
         <label class="switch" title="启用或停用">
@@ -147,6 +148,22 @@
             <span><b id="active-count">0</b> 条线程</span>
             <b class="run-speed">0 KB/s</b><span class="live-progress" hidden></span>${CHEVRON_ICON}
           </button>
+        </div>
+        <div class="block" data-needs-enabled>
+          <h2 class="block-title">播放起點</h2>
+          <section class="list" aria-label="播放起點">
+            ${switchRow("每支影片從頭播放", "nova-start-zero", "從下一支影片或下一集起，忽略上次觀看進度。手動拖曳和切換畫質不受影響。")}
+          </section>
+        </div>
+        <div class="block" id="region-block" data-needs-enabled style="display:none">
+          <h2 class="block-title">地區解鎖</h2>
+          <section class="mode-select" aria-label="地區解鎖">
+            <label><input type="radio" name="region-mode" value="off"><span>關閉</span></label>
+            <label><input type="radio" name="region-mode" value="hkmt"><span>港澳台</span></label>
+            <label><input type="radio" name="region-mode" value="mainland"><span>大陸</span></label>
+          </section>
+          <p id="region-status" style="margin:8px 0 0;color:var(--subtle);font-size:12px;line-height:1.5;white-space:pre-line"></p>
+          <p class="region-scope" style="margin:6px 0 0;color:var(--subtle);font-size:11px;line-height:1.5">開啟後，www.bilibili.com 和 api.bilibili.com 的所有 HTTPS 連線都會經過第三方代理（由 Region Companion 設定，連線加密，代理看得到主機名稱但看不到內容和 Cookie）；其他 B 站主機和影片 CDN 仍然直連。</p>
         </div>
       </div>
 
@@ -267,7 +284,6 @@
     h1 { margin: 0; font-size: 17px; letter-spacing: .2px; }
     .name { display: grid; gap: 2px; min-width: 0; }
     .version { color: var(--muted); font-size: 11px; line-height: 1.2; font-variant-numeric: tabular-nums; }
-    .version .canary { margin-left: 6px; padding: 0 5px; border-radius: 4px; background: #f5b301; color: #1d1d1f; font-size: 10px; font-weight: 700; }
     /* With the master switch off the panel says so, and what only works with BTR on fades out
        and cannot be used: not 调试 (the diagnostic copy) or the floating button,
        which still apply. */
@@ -277,6 +293,9 @@
     .also-running { margin: -10px 0 14px; padding: 8px 10px; border-radius: 8px; background: rgba(245, 179, 1, .16); color: var(--text); font-size: 12px; line-height: 1.55; }
     .title { display: flex; align-items: center; gap: 8px; min-width: 0; }
     .github-link, .theme-toggle { display: grid; flex: none; place-items: center; width: 26px; height: 26px; border-radius: 6px; color: var(--muted); transition: color 160ms ease, background 160ms ease; }
+    .upstream-link { flex: none; color: var(--muted); font-size: 11px; text-decoration: none; }
+    .upstream-link:hover { color: var(--text); text-decoration: underline; }
+    .upstream-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     .github-link:hover, .theme-toggle:hover { color: var(--text); background: var(--hover); }
     .github-link:focus-visible, .theme-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     .github-link svg, .theme-toggle svg { width: 18px; height: 18px; }
@@ -458,6 +477,8 @@
   // localStorage (#26). It is now in the stored settings (the script manager's, shared by all
   // subdomains), with a cookie on .bilibili.com for when those fall back to localStorage. Both
   // reach every subdomain, so 恢复默认设置 can take the record back everywhere.
+  // Every request to Bilibili carries such a cookie, so where the manager keeps the settings
+  // none is written, and one an earlier version left is cleared once they hold its answer.
   // The desktop client is one site, and it brings its cookies back by itself each time it
   // starts: there a cookie has nothing to do and could not be cleared.
   const GUIDE_COOKIE = "BTR.guideDone";
@@ -467,10 +488,20 @@
   }
   function guideMarked() {
     if (hostApp) return false;
+    if (answeredHere) return true;
     try { return document.cookie.split("; ").includes(`${GUIDE_COOKIE}=1`); } catch (_error) { return false; }
   }
-  const markGuide = () => writeGuideCookie("1", 315360000);
-  const forgetGuide = () => writeGuideCookie("", 0);
+  const managerKeepsSettings = document.documentElement?.hasAttribute("data-btr-userscript-storage") === true;
+  // Answered on this page, until the manager's settings say so too.
+  let answeredHere = false;
+  const markGuide = () => {
+    if (managerKeepsSettings) answeredHere = true;
+    else writeGuideCookie("1", 315360000);
+  };
+  const forgetGuide = () => {
+    answeredHere = false;
+    writeGuideCookie("", 0);
+  };
 
   let current = null;
   // bridge.js sends the stored settings when they load or change, and the page its stats.
@@ -517,6 +548,8 @@
       now: performance.now(),
       btr: read("btr", () => ({
         version: "__BTR_VERSION__",
+        nova: "__NOVA_VERSION__",
+        region: typeof __btrRegionControl !== "undefined" && __btrRegionControl?.connected() ? __btrRegionControl.mode() : "",
         channel: SCRIPT_CHANNEL,
         otherBuild: ["stable", "canary"].includes(otherScript()) ? otherScript() : "",
         scriptManager: document.documentElement?.getAttribute("data-btr-userscript-manager") || "",
@@ -623,11 +656,38 @@
     panel.querySelector(".safari-note").hidden = !/apple/i.test(navigator.vendor || "");
 
     const $ = (id) => shadow.getElementById(id);
-    // The released script and the Canary are both switched on: only this one runs.
+    // Region unlock: shown only once the optional Region Companion has answered on this page.
+    {
+      const regionBlock = $("region-block");
+      const regionStatus = $("region-status");
+      const region = typeof __btrRegionControl !== "undefined" ? __btrRegionControl : null;
+      if (regionBlock && regionStatus && region) {
+        const regionRadios = [...shadow.querySelectorAll('input[name="region-mode"]')];
+        const showRegion = () => {
+          regionBlock.style.display = region.connected() ? "" : "none";
+          const mode = region.mode();
+          for (const radio of regionRadios) {
+            radio.checked = radio.value === mode;
+            radio.disabled = region.busy();
+          }
+          regionStatus.textContent = region.describe();
+        };
+        showRegion();
+        const stopRegion = region.onChange(showRegion);
+        region.refresh();
+        for (const radio of regionRadios) {
+          radio.addEventListener("change", () => { if (radio.checked) region.choose(radio.value); });
+        }
+        const regionTimer = setInterval(() => {
+          if (!regionBlock.isConnected) { clearInterval(regionTimer); stopRegion(); }
+        }, 2000);
+      }
+    }
+    // A plain BTR script is switched on as well: only this one runs.
     const other = otherScript();
     if (other) {
       const alsoRunning = $("also-running");
-      alsoRunning.textContent = `正式版和 Canary 同时启用了。现在生效的是${CHANNEL_NAMES[SCRIPT_CHANNEL]}，${CHANNEL_NAMES[other] || other}没有运行。请在脚本管理器里只启用一个。`;
+      alsoRunning.textContent = `${CHANNEL_NAMES[SCRIPT_CHANNEL]} 和${CHANNEL_NAMES[other] || other} 同时启用了。现在生效的是 ${CHANNEL_NAMES[SCRIPT_CHANNEL]}，${CHANNEL_NAMES[other] || other} 没有运行。请在脚本管理器里只启用一个。`;
       alsoRunning.hidden = false;
     }
     for (const selector of hostApp?.hide || []) {
@@ -1254,7 +1314,8 @@
       topRatio = ratio(settings?.floatingButtonTop);
       if (settings?.guideDone === true) {
         guideAnswered = true;
-        markGuide();
+        if (!managerKeepsSettings) markGuide();
+        else if (guideMarked()) forgetGuide();
         hideGuide();
       } else if (guideMarked()) {
         // Answered on another subdomain or before the stored settings could take it.

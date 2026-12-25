@@ -36,13 +36,27 @@ Another extension or enterprise policy that owns the proxy setting causes the
 companion to report unavailable instead of taking control.
 
 The companion has a minimal page bridge. It exchanges only region mode,
-availability, health, and proxy control ownership. It never carries a playinfo
+availability, health, proxy control ownership, a reason from a fixed list, the
+time left before the next automatic attempt, and whether requests may currently
+be going out without the proxy. It never carries a playinfo
 body, URL, cookie, access token, or signed media address. The `.29.3` candidate
 is built from the modified source tree based on the official `.29.2` upstream;
 there is no separate upstream `.29.3` source baseline.
 
-The current Stable Release is `2026.10.1.0-fork`; Chrome's manifest uses
-numeric version `2026.10.1.0` and `version_name` carries the fork suffix.
+The current version is `2026.12.25.0-fork`; Chrome's manifest uses
+numeric version `2026.12.25.0` and `version_name` carries the fork suffix.
+
+If the proxy cannot be reached, Chrome connects to the two hosts directly (the
+`DIRECT` after the proxy in the PAC), so that Bilibili itself stays usable. The
+panel then says that the connection may be direct. A mode picked in the panel is
+always tried at once; only automatic restores wait after a failure.
+
+Chrome stops the extension's worker whenever it is idle. Its state is kept in
+`chrome.storage.session` and is gone when the browser closes.
+
+An unpacked extension does not update itself: after replacing these files, press
+the reload button on `chrome://extensions` (or `edge://extensions`). NOVA also
+works with the previous Companion, with a less detailed status.
 
 ## Local checks
 

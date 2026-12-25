@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         BTR NOVA Experimental
 // @namespace    https://btr-nova.invalid/experimental
-// @version      0.8.3
-// @description  Bilibili 线程撕裂者的实验分支：本机 NOVA 遥测（默认关闭）与 NOVA 接管开关（默认关闭）
+// @version      0.9.0
+// @description  Bilibili 线程撕裂者的实验分支：更快的起播与拖动、番剧地区代理面板，本机 NOVA 遥测默认关闭
 // @author       MrTangLuyao
 // @license      MIT
 // @homepageURL  https://github.com/Natsuyume0124/bilibili-thread-ripper-nova
@@ -21,7 +21,7 @@
 // @downloadURL  https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-latest.user.js
 // ==/UserScript==
 
-// 这个文件由 scripts/build.mjs 生成，不要直接修改。
+// 這個檔案由 scripts/nova/build.mjs 產生，請不要直接修改。
 (function () {
 "use strict";
 
@@ -47,6 +47,8 @@ if (window.top !== window && !/^live\.bilibili\.com$/i.test(location.hostname)) 
 // manager is unavailable. Each manager keeps its own settings; an empty manager never
 // imports this copy.
 const chrome = (() => {
+  // Filled in by the build, here and in bridge.js, with STORAGE_PREFIX. Loaded as it is, by a
+  // test page, the placeholder itself is the prefix, and both files still agree.
   const PREFIX = "BTR_NOVA_Experimental.";
   const AREAS = ["sync", "local"];
   const mark = document.documentElement?.getAttribute("data-btr-userscript-storage") || "";
@@ -788,6 +790,35 @@ const chrome = (() => {
   // another try through the exploration slot.
   const MEASUREMENT_TTL_MS = 90000;
 
+  // Shared by the whole page, whatever the file.
+  // Nodes whose last request had no reply at all when it was cancelled. A copy that wins
+  // cancels the hanging first try before any timeout, so the resolver never saw a failure and
+  // kept starting on the same node. It is a hint, not a strike: the viewer may have caused the
+  // cancel by seeking.
+  const SILENT_NODE_MS = 60000;
+  const silentUntil = new Map();
+  const isSilent = (url) => (silentUntil.get(hostOf(url)) || 0) > Date.now();
+  // How fast each node was lately. It only decides who opens the race for a file's header.
+  // Choosing the nodes for media by it made playback far worse whenever the remembered fast
+  // nodes had turned slow since.
+  const NODE_SPEED_TTL_MS = 300000;
+  const NODE_SPEED_LIMIT = 64;
+  const nodeSpeeds = new Map();
+  function rememberNodeSpeed(url, bps, bytes) {
+    const host = hostOf(url);
+    const old = nodeSpeeds.get(host);
+    const now = Date.now();
+    // A small transfer says less about the node than a large one.
+    const weight = 0.35 * Math.min(1, bytes > 0 ? bytes / (256 * 1024) : 1);
+    nodeSpeeds.delete(host);
+    nodeSpeeds.set(host, { at: now, bps: old && now - old.at < NODE_SPEED_TTL_MS ? old.bps * (1 - weight) + bps * weight : bps });
+    if (nodeSpeeds.size > NODE_SPEED_LIMIT) nodeSpeeds.delete(nodeSpeeds.keys().next().value);
+  }
+  function nodeSpeed(url) {
+    const item = nodeSpeeds.get(hostOf(url));
+    return item && Date.now() - item.at < NODE_SPEED_TTL_MS ? item.bps : 0;
+  }
+
   function createResolver(representation, getMode, bans = null, getCustomHosts = null) {
     const health = new Map();
     // What is known about a node's speed, per node and file, without the query. An address
@@ -853,10 +884,12 @@ const chrome = (() => {
 
     function rangeCandidates() {
       const now = Date.now();
-      const pool = urls()
+      const open = urls()
         .filter((url) => (health.get(url)?.blockedUntil || 0) <= now)
         .sort(bySpeed);
-      if (!pool.length) return urls();
+      if (!open.length) return urls();
+      const answering = open.filter((url) => !isSilent(url));
+      const pool = answering.length ? answering : open;
       const firstRange = mediaRangeCount === 0;
       const width = Math.min(firstRange ? pool.length : 6, pool.length);
       let selected;
@@ -893,12 +926,20 @@ const chrome = (() => {
       const backup = representation?.backupUrl || representation?.backup_url || representation?.backup_url_list || [];
       // The first request also races the addresses Bilibili handed out, except in the custom
       // mode, which keeps to the picked servers.
-      const originals = customServers(getMode?.(), getCustomHosts?.()).length ? [] : [primary, ...(Array.isArray(backup) ? backup : [])]
+      const custom = customServers(getMode?.(), getCustomHosts?.()).length > 0;
+      const originals = custom ? [] : [primary, ...(Array.isArray(backup) ? backup : [])]
         .map(safeMediaUrl)
         .filter(Boolean);
       const candidates = unbanned([...originals, ...allUrls()]
         .filter((url, index, all) => all.indexOf(url) === index))
         .filter((url) => (health.get(url)?.blockedUntil || 0) <= now);
+      if (!custom) {
+        candidates.sort((a, b) => Number(isSilent(a)) - Number(isSilent(b)) || nodeSpeed(b) - nodeSpeed(a));
+        // A new file may be on no node but the one Bilibili named first, so that one is
+        // always among the first to be asked.
+        const index = candidates.indexOf(originals[0]);
+        if (index > 2) candidates.splice(2, 0, ...candidates.splice(index, 1));
+      }
       return candidates.slice(0, 8);
     }
 
@@ -906,11 +947,13 @@ const chrome = (() => {
       const now = Date.now();
       return urls()
         .filter((url) => (health.get(url)?.blockedUntil || 0) <= now)
-        .sort(bySpeed);
+        .sort((a, b) => Number(isSilent(a)) - Number(isSilent(b)) || bySpeed(a, b));
     }
 
-    function success(url, bps) {
+    function success(url, bps, bytes) {
       bans?.success?.(url);
+      silentUntil.delete(hostOf(url));
+      if (bps > 0) rememberNodeSpeed(url, bps, bytes);
       const old = measurement(url) || {};
       const now = Date.now();
       const measured = bps > 0;
@@ -926,14 +969,21 @@ const chrome = (() => {
 
     // The speed of a transfer that was cut off before its end. It says how fast the node is
     // and nothing more: the address has not proven itself, and earlier failures stay.
-    function sample(url, bps) {
+    function sample(url, bps, bytes) {
       if (!(bps > 0)) return;
+      silentUntil.delete(hostOf(url));
+      rememberNodeSpeed(url, bps, bytes);
       const old = measurement(url) || {};
       routes.set(routeOf(url), {
         lastSuccessAt: old.lastSuccessAt || 0,
         lastMeasuredAt: Date.now(),
         bps: old.bps ? old.bps * 0.65 + bps * 0.35 : bps
       });
+    }
+
+    // A request to this node was cancelled after a good while without any reply.
+    function silent(url) {
+      silentUntil.set(hostOf(url), Date.now() + SILENT_NODE_MS);
     }
 
     function failure(url, error, receivedBytes = 0) {
@@ -968,7 +1018,7 @@ const chrome = (() => {
     // The measured download speed of an address, for weighting piece assignments. 0 when
     // there is none or it has gone stale.
     const speed = (url) => (measuredNow(url) ? measurement(url)?.bps || 0 : 0);
-    return Object.freeze({ allows, failure, ordered, rangeCandidates, rescueCandidates, sample, speed, startupCandidates, status, success, urls });
+    return Object.freeze({ allows, failure, isSilent, ordered, rangeCandidates, rescueCandidates, sample, silent, speed, startupCandidates, status, success, urls });
   }
 
   root.__BILI_CDN_RESOLVER_FACTORY__ = Object.freeze({
@@ -1125,9 +1175,20 @@ const chrome = (() => {
   // Priority an ordinary request with a playback deadline gains per millisecond of waiting:
   // 20 (a hedge copy's boost) in 0.9 s.
   const QUEUE_AGING_PER_MS = 20 / 900;
+  // While playback needs a request within FOCUS_WINDOW_MS, ordinary ones needed more than
+  // FOCUS_GAP_MS after it are held back; held requests are looked at again every
+  // FOCUS_RECHECK_MS.
+  const FOCUS_WINDOW_MS = 8000;
+  const FOCUS_GAP_MS = 1000;
+  const FOCUS_RECHECK_MS = 200;
   // A shorter transfer is mostly round trip. The tail of a resumed piece can be a few KiB,
   // and counting it would mark down the very node that came to the rescue.
   const SPEED_SAMPLE_MIN_BYTES = 48 * 1024;
+  // When each copy of a file's header or index is requested. The later ones only matter when
+  // the first nodes do not answer: the first reply stops the rest from ever starting.
+  const HEADER_RACE_DELAYS_MS = Object.freeze([0, 120, 300, 700, 1100, 1500]);
+  // A request cancelled after this long without any reply marks its node as silent.
+  const SILENT_AFTER_MS = 1000;
 
   function abortError(reason) {
     if (reason instanceof Error || reason instanceof DOMException) return reason;
@@ -1140,6 +1201,10 @@ const chrome = (() => {
       this.active = 0;
       this.queue = [];
       this.sequence = 0;
+      // Requests under way that playback has a deadline for, and the timer that looks at the
+      // held ones again.
+      this.running = new Set();
+      this.recheck = null;
     }
 
     setLimit(limit) {
@@ -1152,44 +1217,72 @@ const chrome = (() => {
     }
 
     drainQueue() {
-      while (this.active < this.limit && this.queue.length) {
-        const now = performance.now();
-        const urgency = entry => {
-          // Read again at every pass: the player's deadline moves with the playhead and the
-          // playback rate, and a queued piece may have become due while it waited.
-          const deadlineAt = entry.deadline ? entry.deadline() : entry.deadlineAt;
-          if (!Number.isFinite(deadlineAt)) return 0;
-          const remaining = deadlineAt - now;
-          if (remaining <= 0) return 12;
-          if (remaining <= 750) return 9;
-          if (remaining <= 2000) return 6;
-          return 0;
-        };
-        // A bounded, recomputed boost prevents overdue primaries from sitting behind
-        // prefetch work without turning the queue back into strict deadline ordering. A
-        // request with a deadline also gains priority while it waits, so a piece queued long
-        // ago is not passed over again and again by newer ones of a slightly higher priority;
-        // requests without one (compatibility mode, the desktop client) keep the fixed order.
-        // Sorting inside the class keeps the startup probe, init and index, and then the
-        // startup pieces, ahead of ordinary media whatever the boosts add up to.
-        const rank = entry => entry.priority + urgency(entry)
-          + (entry.ages ? (now - entry.queuedAt) * QUEUE_AGING_PER_MS : 0);
-        this.queue.sort((a, b) => a.queueClass - b.queueClass || rank(b) - rank(a)
-          || a.sequence - b.sequence);
-        const entry = this.queue.shift();
-        entry.signal?.removeEventListener("abort", entry.cancel);
-        if (entry.signal?.aborted) {
-          entry.reject(abortError(entry.signal.reason));
-          continue;
+      if (!this.queue.length) { this.cancelRecheck(); return; }
+      if (this.active >= this.limit) return;
+      const now = performance.now();
+      // Read again at every pass: the player's deadline moves with the playhead and the
+      // playback rate, and a queued piece may have become due while it waited.
+      let first = Infinity;
+      for (const entries of [this.queue, this.running]) {
+        for (const entry of entries) {
+          entry.dueAt = entry.deadline ? entry.deadline() : entry.deadlineAt;
+          if (entry.dueAt < first) first = entry.dueAt;
         }
-        this.active += 1;
-        entry.resolve(() => {
-          if (entry.released) return;
-          entry.released = true;
-          this.active = Math.max(0, this.active - 1);
-          this.drain();
-        });
       }
+      // A bounded, recomputed boost prevents overdue primaries from sitting behind
+      // prefetch work without turning the queue back into strict deadline ordering. A
+      // request with a deadline also gains priority while it waits, so a piece queued long
+      // ago is not passed over again and again by newer ones of a slightly higher priority;
+      // requests without one (compatibility mode, the desktop client) keep the fixed order.
+      // Sorting inside the class keeps the startup probe, init and index, and then the
+      // startup pieces, ahead of ordinary media whatever the boosts add up to.
+      for (const entry of this.queue) {
+        const remaining = entry.dueAt - now;
+        const urgency = remaining <= 0 ? 12 : remaining <= 750 ? 9 : remaining <= 2000 ? 6 : 0;
+        entry.rank = entry.priority + urgency + (entry.ages ? (now - entry.queuedAt) * QUEUE_AGING_PER_MS : 0);
+      }
+      this.queue.sort((a, b) => a.queueClass - b.queueClass || b.rank - a.rank || a.sequence - b.sequence);
+      // While playback needs something soon, pieces of later segments wait even though a
+      // connection is free: every transfer takes its share of the line, and on a slow one
+      // they would hold up the very segment the viewer is waiting for.
+      const focused = first - now < FOCUS_WINDOW_MS;
+      const held = (entry) => focused && entry.ages && entry.dueAt > first + FOCUS_GAP_MS;
+      const waiting = [];
+      for (const entry of this.queue) {
+        if (this.active >= this.limit || held(entry)) waiting.push(entry);
+        else this.start(entry);
+      }
+      this.queue = waiting;
+      if (!waiting.length) this.cancelRecheck();
+      // Nothing may finish for a while, and the deadlines move with playback meanwhile.
+      else if (this.active < this.limit) {
+        this.recheck ??= setTimeout(() => {
+          this.recheck = null;
+          this.drain();
+        }, FOCUS_RECHECK_MS);
+      }
+    }
+
+    cancelRecheck() {
+      clearTimeout(this.recheck);
+      this.recheck = null;
+    }
+
+    start(entry) {
+      entry.signal?.removeEventListener("abort", entry.cancel);
+      if (entry.signal?.aborted) {
+        entry.reject(abortError(entry.signal.reason));
+        return;
+      }
+      this.active += 1;
+      if (Number.isFinite(entry.dueAt)) this.running.add(entry);
+      entry.resolve(() => {
+        if (entry.released) return;
+        entry.released = true;
+        this.running.delete(entry);
+        this.active = Math.max(0, this.active - 1);
+        this.drain();
+      });
     }
 
     // deadline: a function giving the clock time playback needs this request, or null; the
@@ -1214,6 +1307,7 @@ const chrome = (() => {
           const index = this.queue.indexOf(entry);
           if (index < 0) return;
           this.queue.splice(index, 1);
+          if (!this.queue.length) this.cancelRecheck();
           signal.removeEventListener("abort", entry.cancel);
           reject(abortError(signal.reason));
         };
@@ -1485,15 +1579,6 @@ const chrome = (() => {
   function registerAttemptObserver(observer) {
     if (!hooksOpen || attemptObserver || typeof observer !== "function") return false;
     attemptObserver = observer;
-    return true;
-  }
-  // NOVA's takeover switch (off by default) may reorder the addresses a piece tries after its
-  // first one. Registered once like the observer; it sees hosts only and answers with an
-  // order of indices, or anything else to keep this file's own order.
-  let routeAdvisor = null;
-  function registerRouteAdvisor(advisor) {
-    if (!hooksOpen || routeAdvisor || typeof advisor !== "function") return false;
-    routeAdvisor = advisor;
     return true;
   }
   function attemptHost(url) {
@@ -1769,7 +1854,7 @@ const chrome = (() => {
         const elapsedMs = Math.max(1, performance.now() - startedAt);
         recordMeter(bytes.byteLength, elapsedMs);
         // The node answered either way; only a large enough transfer says how fast it is.
-        resolver.success(url, bytes.byteLength >= SPEED_SAMPLE_MIN_BYTES ? bytes.byteLength * 1000 / elapsedMs : 0);
+        resolver.success(url, bytes.byteLength >= SPEED_SAMPLE_MIN_BYTES ? bytes.byteLength * 1000 / elapsedMs : 0, bytes.byteLength);
         report({ phase: "done", id: transferId });
         return { bytes, total: contentRange.total, url };
       } catch (error) {
@@ -1780,8 +1865,9 @@ const chrome = (() => {
         // pieces are always finished by a faster copy first, and an unmeasured node only ever
         // gets trial pieces.
         if (canceled && received.bytes >= SPEED_SAMPLE_MIN_BYTES && typeof resolver.sample === "function") {
-          resolver.sample(url, received.bytes * 1000 / Math.max(1, performance.now() - startedAt));
+          resolver.sample(url, received.bytes * 1000 / Math.max(1, performance.now() - startedAt), received.bytes);
         }
+        if (canceled && attemptFirstByteMs === null && performance.now() - startedAt >= SILENT_AFTER_MS) resolver.silent?.(url);
         // Received bytes tell a dead node (0 KiB) apart from a transfer that stalled midway.
         resolver.failure(url, error, received.bytes);
         if (settings.autoConcurrency) {
@@ -1837,30 +1923,7 @@ const chrome = (() => {
       });
     }
 
-    // NOVA's advisor may reorder the copies after the first: the first address stays the node
-    // this piece was assigned to by speed, so pieces still spread over hosts. Its answer is
-    // copied once and used only when it is exactly a reordering of what it was given.
-    function adviseOrder(candidates, kind, pieceBytes) {
-      if (!routeAdvisor || candidates.length < 3 || (kind !== "video" && kind !== "audio")) return candidates;
-      const rest = candidates.slice(1);
-      let order = null;
-      try {
-        const answer = routeAdvisor(Object.freeze({
-          generation: attemptGeneration, kind, pieceBytes, hosts: Object.freeze(rest.map(attemptHost))
-        }));
-        if (!Array.isArray(answer)) return candidates;
-        order = Array.from(answer);
-      } catch (_error) { return candidates; }
-      if (order.length !== rest.length) return candidates;
-      const seen = new Set();
-      for (const index of order) {
-        if (!Number.isInteger(index) || index < 0 || index >= rest.length || seen.has(index)) return candidates;
-        seen.add(index);
-      }
-      return [candidates[0], ...order.map((index) => rest[index])];
-    }
-
-    function pieceCandidates(piece, resolver, preferredUrls, round, kind = "") {
+    function pieceCandidates(piece, resolver, preferredUrls, round) {
       const preferred = Array.isArray(preferredUrls) ? preferredUrls : [];
       // The first preferred address is the node this piece was assigned to by speed;
       // only a retry round moves past it.
@@ -1870,14 +1933,16 @@ const chrome = (() => {
         .filter((url) => !rotatedPreferred.includes(url));
       if (typeof resolver.speed === "function") {
         // The copies after the first go to the fastest known nodes, wherever they were
-        // listed: a hedge that lands on the slowest node saves nothing.
+        // listed: a hedge that lands on the slowest node saves nothing. One that has just
+        // stopped answering comes last, however fast it was before.
+        const silent = (url) => Number(Boolean(resolver.isSilent?.(url)));
         const rest = [...rotatedPreferred.slice(1), ...rescue]
-          .sort((left, right) => resolver.speed(right) - resolver.speed(left));
+          .sort((left, right) => silent(left) - silent(right) || resolver.speed(right) - resolver.speed(left));
         const candidates = rotatedPreferred.length ? [rotatedPreferred[0], ...rest] : rest;
         for (const url of resolver.ordered(piece.index)) {
           if (!candidates.includes(url)) candidates.push(url);
         }
-        return adviseOrder(candidates, kind, piece.length);
+        return candidates;
       }
       const candidates = [];
       const width = Math.max(rotatedPreferred.length, rescue.length);
@@ -1929,7 +1994,7 @@ const chrome = (() => {
           if (performance.now() - startedAt > PIECE_RETRY_WINDOW_MS) break;
           await pause(roundPause(round), signal);
         }
-        const candidates = pieceCandidates(piece, resolver, preferredUrls, round, kind);
+        const candidates = pieceCandidates(piece, resolver, preferredUrls, round);
         const limit = Math.min(8, candidates.length);
         const batchWidth = probe ? limit : 2;
         const tried = new Set();
@@ -2096,7 +2161,7 @@ const chrome = (() => {
           winner = await Promise.any(candidates.map((url, index) => delayedAttempt(
             piece,
             url,
-            index === 0 ? 0 : index === 1 ? 120 : 300,
+            HEADER_RACE_DELAYS_MS[index],
             options.signal,
             options.kind || "meta",
             resolver,
@@ -2217,7 +2282,7 @@ const chrome = (() => {
       const startedAt = performance.now();
       let lastError = null;
       // The addresses that just failed are backing off by the next round, so each round
-      // moves on to the next three.
+      // moves on to the next ones.
       for (let round = 0; round < PIECE_ROUNDS; round += 1) {
         if (round) {
           if (performance.now() - startedAt > PIECE_RETRY_WINDOW_MS) break;
@@ -2225,8 +2290,8 @@ const chrome = (() => {
         }
         let candidates = (typeof resolver.startupCandidates === "function" ? resolver.startupCandidates() : resolver.urls())
           .filter((url, index, all) => all.indexOf(url) === index)
-          .slice(0, 3);
-        if (!candidates.length && round) candidates = resolver.ordered(round).slice(0, 3);
+          .slice(0, HEADER_RACE_DELAYS_MS.length);
+        if (!candidates.length && round) candidates = resolver.ordered(round).slice(0, HEADER_RACE_DELAYS_MS.length);
         if (!candidates.length) break;
         try {
           const winner = await startupAttempt(piece, candidates, resolver, options);
@@ -2401,10 +2466,10 @@ const chrome = (() => {
     return Object.freeze({ downloadRange, applySettings, getConcurrency: () => semaphore.limit });
   }
 
-  root.__BILI_IDM_DOWNLOADER_FACTORY__ = Object.freeze({ createDownloader, createAutoConcurrency, autoConcurrency, registerAttemptObserver, registerRouteAdvisor });
+  root.__BILI_IDM_DOWNLOADER_FACTORY__ = Object.freeze({ createDownloader, createAutoConcurrency, autoConcurrency, registerAttemptObserver });
 })(globalThis);
 
-/* NOVA transport observer and takeover advisor, fed by the downloader's attempt records */
+/* src/nova/playback-start.js */
 // One session per video/part/episode. Keep the startup policy separate from
 // the transport: a retake, source replacement or quality switch is not a new visit.
 function createNovaPlaybackStart({ root, region, identity, settings, container, restricted,
@@ -2536,6 +2601,7 @@ function createNovaPlaybackStart({ root, region, identity, settings, container, 
 }
 if (typeof module === "object" && module && "exports" in module) module.exports = { createNovaPlaybackStart };
 
+/* src/nova/feature-flags.js */
 (function installNovaFeatureFlags(root, factory) {
   "use strict";
   const api = factory();
@@ -2550,76 +2616,27 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
   const hasOwn = Object.hasOwn;
 
   const DEFAULT_FLAGS = freeze({
-    n1RouteIntelligence: false,
-    n2BufferForecast: false,
-    n3StartupPolicy: false,
-    n4RangePolicy: false,
-    n5HedgeController: false,
-    n6VerifiedCache: false,
-    n7FlowPacer: false,
-    n8AbrLab: false,
     n9Telemetry: false,
-    shadowMode: false,
-    controlledMode: false
+    shadowMode: false
   });
   const FLAG_NAMES = freeze(Object.keys(DEFAULT_FLAGS));
 
   function createFeatureFlags() {
     const values = { ...DEFAULT_FLAGS };
 
-    function recomputeShadowMode() {
-      values.shadowMode = values.n1RouteIntelligence || values.n2BufferForecast || values.n3StartupPolicy
-        || values.n4RangePolicy || values.n5HedgeController || values.n7FlowPacer || values.n9Telemetry;
-    }
-
     // Compared with ===, not looked up through a Set: the session's flags are reachable from the
-    // page, and a page script that patched Set.prototype.has could otherwise name the takeover
-    // switch here (0.7.3 review).
-    function isShadowFlag(name) {
-      return name === "n1RouteIntelligence" || name === "n2BufferForecast" || name === "n3StartupPolicy"
-        || name === "n4RangePolicy" || name === "n5HedgeController" || name === "n7FlowPacer" || name === "n9Telemetry";
-    }
-
-    function setShadowFlag(name, enabled) {
-      if (!isShadowFlag(name)) return false;
-      values[name] = enabled === true;
-      recomputeShadowMode();
-      return true;
-    }
-
-    const setShadowRouteIntelligence = (enabled) => setShadowFlag("n1RouteIntelligence", enabled);
-    const setShadowBufferForecast = (enabled) => setShadowFlag("n2BufferForecast", enabled);
-    const setShadowStartupPolicy = (enabled) => setShadowFlag("n3StartupPolicy", enabled);
-    const setShadowRangePolicy = (enabled) => setShadowFlag("n4RangePolicy", enabled);
-    const setShadowHedgeController = (enabled) => setShadowFlag("n5HedgeController", enabled);
-    const setShadowFlowPacer = (enabled) => setShadowFlag("n7FlowPacer", enabled);
-    const enableShadowTelemetry = () => setShadowFlag("n9Telemetry", true);
-    const disableShadowTelemetry = () => setShadowFlag("n9Telemetry", false);
-
+    // page, and a page script that patched Set.prototype.has could otherwise name other flags.
     function set(name, enabled) {
-      return setShadowFlag(name, enabled);
-    }
-
-    // The takeover switch (0.7.0). Only this explicit call turns it on: no shadow flag does.
-    // While on, N1 orders the routes a piece tries after its first; every proposal is still
-    // checked by the downloader, and anything it cannot use keeps BTR's own order.
-    function setControlledMode(enabled) {
-      values.controlledMode = enabled === true;
+      if (name !== "n9Telemetry") return false;
+      values.n9Telemetry = values.shadowMode = enabled === true;
       return true;
     }
 
     return freeze({
       isEnabled(name) { return hasOwn(values, name) && values[name] === true; },
       set,
-      setControlledMode,
-      setShadowRouteIntelligence,
-      setShadowBufferForecast,
-      setShadowStartupPolicy,
-      setShadowRangePolicy,
-      setShadowHedgeController,
-      setShadowFlowPacer,
-      enableShadowTelemetry,
-      disableShadowTelemetry,
+      enableShadowTelemetry: () => set("n9Telemetry", true),
+      disableShadowTelemetry: () => set("n9Telemetry", false),
       snapshot() { return freeze({ ...values }); }
     });
   }
@@ -2627,6 +2644,7 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
   return freeze({ DEFAULT_FLAGS, FLAG_NAMES, createFeatureFlags });
 });
 
+/* src/nova/telemetry.js */
 (function installNovaTelemetry(root, factory) {
   "use strict";
   const api = factory();
@@ -2817,433 +2835,7 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
   return Object.freeze({ MAX_BYTES, MAX_ENTRIES, MAX_AGE_MS, EVENT_TYPES, createTelemetry });
 });
 
-(function installNovaRouteIntelligence(root, factory) {
-  "use strict";
-  const api = factory();
-  if (typeof module === "object" && module.exports) module.exports = api;
-  if (root) root.__BTR_NOVA_ROUTE_INTELLIGENCE__ = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function createNovaRouteIntelligenceModule() {
-  "use strict";
-
-  const STRATEGY_VERSION = "nova-n1-range-0.3.0";
-  const ROUTE_ID = /^route_[1-9]\d{0,2}$/;
-  const REQUEST_CLASSES = new Set(["audio", "video", "metadata"]);
-  const ECTS = new Set(["slow-2g", "2g", "3g", "4g", "unknown"]);
-  const OUTCOMES = new Set([
-    "primary_success", "primary_failure", "backup_success", "backup_failure", "hedge_race_win", "serial_failover",
-    "cancelled_race", "partial_bytes", "latency_sample", "http_refused", "rate_limited"
-  ]);
-  const PRIOR_ALPHA = 8;
-  const PRIOR_BETA = 2;
-  const BACKUP_ROLES = new Set(["hedge", "probe", "retry", "last_chance"]);
-  const MIN_BODY_SAMPLE_BYTES = 48 * 1024; // Same transfer-size floor as the downloader's speed meter.
-
-  function finite(value, min, max) {
-    if (typeof value !== "number") return null;
-    const number = Number(value);
-    return Number.isFinite(number) && number >= min && number <= max ? number : null;
-  }
-
-  function boundedInteger(value, fallback, min, max) {
-    const number = Math.trunc(Number(value));
-    return Number.isFinite(number) ? Math.max(min, Math.min(max, number)) : fallback;
-  }
-
-  function defaultClock() {
-    try { return globalThis.performance.now(); }
-    catch (_error) { return Date.now(); }
-  }
-
-  function clampUnit(value) {
-    const number = Number(value);
-    if (!Number.isFinite(number)) return 0.5;
-    return Math.max(Number.EPSILON, Math.min(1 - Number.EPSILON, number));
-  }
-
-  function createRandomSource(source) {
-    return typeof source === "function" ? source : Math.random;
-  }
-
-  function sampleNormal(random) {
-    const first = clampUnit(random());
-    const second = clampUnit(random());
-    return Math.sqrt(-2 * Math.log(first)) * Math.cos(2 * Math.PI * second);
-  }
-
-  function sampleGamma(shape, random) {
-    if (!(shape > 0) || !Number.isFinite(shape)) return 1;
-    if (shape < 1) return sampleGamma(shape + 1, random) * Math.pow(clampUnit(random()), 1 / shape);
-
-    const d = shape - 1 / 3;
-    const c = 1 / Math.sqrt(9 * d);
-    for (let attempt = 0; attempt < 32; attempt += 1) {
-      const normal = sampleNormal(random);
-      const base = 1 + c * normal;
-      if (base <= 0) continue;
-      const cube = base * base * base;
-      const uniform = clampUnit(random());
-      if (uniform < 1 - 0.0331 * normal ** 4
-        || Math.log(uniform) < 0.5 * normal * normal + d * (1 - cube + Math.log(cube))) {
-        return d * cube;
-      }
-    }
-    return shape;
-  }
-
-  function sampleBeta(alpha, beta, random) {
-    const left = sampleGamma(alpha, random);
-    const right = sampleGamma(beta, random);
-    const sum = left + right;
-    return Number.isFinite(sum) && sum > 0 ? left / sum : alpha / (alpha + beta);
-  }
-
-  function createRouteIntelligence({
-    clock = defaultClock,
-    random = Math.random,
-    enabled = false,
-    ttlMs = 15 * 60 * 1000,
-    maxRecords = 256,
-    minSamples = 3,
-    proposalTtlMs = 5000,
-    explorationBufferFloorSeconds = 8
-  } = {}) {
-    const now = typeof clock === "function" ? clock : defaultClock;
-    const rng = createRandomSource(random);
-    const maxAge = boundedInteger(ttlMs, 15 * 60 * 1000, 1000, 24 * 60 * 60 * 1000);
-    const recordLimit = boundedInteger(maxRecords, 256, 8, 2048);
-    const requiredSamples = boundedInteger(minSamples, 3, 1, 100);
-    const proposalAge = boundedInteger(proposalTtlMs, 5000, 100, 30000);
-    const explorationFloor = finite(explorationBufferFloorSeconds, 0, 600) ?? 8;
-    const records = new Map();
-    let activeGeneration = null;
-    let isEnabled = enabled === true;
-
-    function recordKey(routeId, requestClass, ect) {
-      return `${routeId}|${requestClass}|${ect}`;
-    }
-
-    function prune(at = now()) {
-      for (const [key, record] of records) {
-        if (at - record.lastMeasuredAt >= maxAge) records.delete(key);
-      }
-      while (records.size > recordLimit) records.delete(records.keys().next().value);
-    }
-
-    function getRecord(routeId, requestClass, ect, at) {
-      const key = recordKey(routeId, requestClass, ect);
-      const old = records.get(key) || {
-        routeId,
-        requestClass,
-        ect,
-        alpha: PRIOR_ALPHA,
-        beta: PRIOR_BETA,
-        eligibleSamples: 0,
-        primarySuccesses: 0,
-        primaryFailures: 0,
-        backupSuccesses: 0,
-        backupFailures: 0,
-        hedgeRaceWins: 0,
-        serialFailovers: 0,
-        cancelledRaces: 0,
-        partialBytes: 0,
-        httpRefusals: 0,
-        rateLimited: 0,
-        ttfbEwmaMs: null,
-        jitterEwmaMs: 0,
-        goodputEwmaBps: null,
-        lastGoodputAt: null,
-        lastTtfbMs: null,
-        lastMeasuredAt: at
-      };
-      records.delete(key);
-      records.set(key, old);
-      return old;
-    }
-
-    function updateLatency(record, sample, at, fullSuccess) {
-      const ttfbMs = finite(sample.ttfbMs, 0, 120000);
-      const durationMs = finite(sample.durationMs, 0, 24 * 60 * 60 * 1000);
-      if (ttfbMs !== null && durationMs !== null && ttfbMs > durationMs) return;
-      if (ttfbMs !== null) {
-        if (record.lastTtfbMs !== null) {
-          const delta = Math.abs(ttfbMs - record.lastTtfbMs);
-          record.jitterEwmaMs = record.eligibleSamples === 0
-            ? delta
-            : record.jitterEwmaMs * 0.75 + delta * 0.25;
-        }
-        record.ttfbEwmaMs = record.ttfbEwmaMs === null
-          ? ttfbMs
-          : record.ttfbEwmaMs * 0.7 + ttfbMs * 0.3;
-        record.lastTtfbMs = ttfbMs;
-      }
-
-      // The downloader timestamps response headers. Its elapsedMs includes that latency.
-      // A resumed attempt reports only its own Range bytes. Tiny tails, missing headers
-      // and sub-millisecond body intervals do not establish sustainable throughput.
-      const bytes = finite(sample.bytes, MIN_BODY_SAMPLE_BYTES, 2 ** 31);
-      const bodyMs = ttfbMs !== null && durationMs !== null ? durationMs - ttfbMs : 0;
-      const measuredGoodput = finite(sample.goodputBytesPerSecond, 1, 2 ** 31)
-        ?? (bytes !== null && bodyMs >= 1 ? finite(bytes * 1000 / bodyMs, 1, 2 ** 31) : null);
-      if (fullSuccess && measuredGoodput !== null) {
-        record.goodputEwmaBps = record.lastGoodputAt === null || at - record.lastGoodputAt >= maxAge
-          ? measuredGoodput
-          : record.goodputEwmaBps * 0.65 + measuredGoodput * 0.35;
-        record.lastGoodputAt = at;
-      }
-      record.lastMeasuredAt = at;
-    }
-
-    function beginSession(generation) {
-      const value = finite(generation, 0, Number.MAX_SAFE_INTEGER);
-      if (value === null || !Number.isInteger(value)) return false;
-      if (activeGeneration !== value) records.clear();
-      activeGeneration = value;
-      return true;
-    }
-
-    function recordSample(sample) {
-      if (!isEnabled) return false;
-      const at = finite(now(), 0, Number.MAX_SAFE_INTEGER);
-      prune(at ?? 0);
-      if (!sample || sample.provenance !== "actual_request") return false;
-      if (activeGeneration === null || sample.sessionGeneration !== activeGeneration) return false;
-      if (typeof sample.routeId !== "string" || typeof sample.requestClass !== "string"
-        || typeof sample.ect !== "string" || typeof sample.outcome !== "string") return false;
-      const routeId = sample.routeId;
-      const requestClass = sample.requestClass;
-      const ect = sample.ect;
-      const outcome = sample.outcome;
-      if (!ROUTE_ID.test(routeId) || !REQUEST_CLASSES.has(requestClass) || !ECTS.has(ect) || !OUTCOMES.has(outcome)) return false;
-      if (at === null) return false;
-
-      const measuredStatus = sample.httpStatus === undefined || sample.httpStatus === null
-        ? 0
-        : finite(sample.httpStatus, 0, 599);
-      if (measuredStatus === null || !Number.isInteger(measuredStatus)) return false;
-      const status = measuredStatus;
-      const isFailure = outcome === "primary_failure" || outcome === "backup_failure";
-      const isSuccess = outcome === "primary_success" || outcome === "backup_success";
-      if ((outcome === "backup_failure" || outcome === "backup_success") && !BACKUP_ROLES.has(sample.role)) return false;
-      if (outcome === "backup_success" && (status !== 206 || !Number.isSafeInteger(sample.bytes)
-        || sample.bytes <= 0 || sample.bytes > 2 ** 31 || sample.bytes !== sample.pieceBytes)) return false;
-
-      // Keep the public N1 API fail-closed: callers cannot turn a refusal, generic
-      // abort, or unsupported error into Bayesian route failure by choosing a label.
-      if (status === 429 ? outcome !== "rate_limited" : outcome === "rate_limited") return false;
-      if (status >= 400 && status < 500 && status !== 429 && outcome !== "http_refused") return false;
-      if (outcome === "http_refused" && !(status >= 400 && status < 500 && status !== 429)) return false;
-      if (status >= 500 && status <= 599
-        && (!isFailure || sample.failureClass !== "http_5xx" || sample.failureEvidence !== "http_status")) return false;
-      if (isSuccess && !(status >= 200 && status < 300)) return false;
-      if (outcome === "cancelled_race") {
-        const winnerCopyIndex = sample.winnerCopyIndex;
-        const cancelledCopyIndex = sample.cancelledCopyIndex;
-        const copyIndex = sample.copyIndex;
-        const hasWinnerEvidence = sample.raceProvenance === "baseline_winner_observed"
-          && sample.winnerOutcome === "success"
-          && Number.isInteger(winnerCopyIndex) && winnerCopyIndex >= 0
-          && sample.isHedge === true
-          && Number.isInteger(copyIndex) && copyIndex > 0
-          && Number.isInteger(cancelledCopyIndex) && cancelledCopyIndex === copyIndex
-          && cancelledCopyIndex !== winnerCopyIndex;
-        if (status !== 0 || sample.errorName !== "AbortError" || !hasWinnerEvidence) return false;
-      }
-      if (isFailure) {
-        const failureClass = sample.failureClass;
-        const hasTimeoutEvidence = failureClass === "timeout" && status === 0
-          && sample.failureEvidence === "timeout_error" && sample.errorName === "TimeoutError";
-        const hasNetworkEvidence = failureClass === "network" && status === 0
-          && sample.failureEvidence === "fetch_rejection" && sample.errorName === "TypeError";
-        const hasHttpEvidence = failureClass === "http_5xx" && status >= 500 && status <= 599
-          && sample.failureEvidence === "http_status";
-        if (!hasTimeoutEvidence && !hasNetworkEvidence && !hasHttpEvidence) return false;
-      }
-
-      const record = getRecord(routeId, requestClass, ect, at);
-      record.lastMeasuredAt = at;
-      if (status === 429) {
-        record.rateLimited += 1;
-      } else if ((status >= 400 && status < 500) || outcome === "http_refused") {
-        record.httpRefusals += 1;
-      } else if (outcome === "hedge_race_win") {
-        record.hedgeRaceWins += 1;
-      } else if (outcome === "serial_failover") {
-        record.serialFailovers += 1;
-      } else if (outcome === "cancelled_race") {
-        record.cancelledRaces += 1;
-      } else if (outcome === "partial_bytes") {
-        record.partialBytes += 1;
-      } else if (isSuccess) {
-        record.alpha += 1;
-        if (outcome === "primary_success") record.primarySuccesses += 1;
-        else record.backupSuccesses += 1;
-        record.eligibleSamples += 1;
-        updateLatency(record, sample, at, true);
-      } else if (isFailure) {
-        record.beta += 1;
-        if (outcome === "primary_failure") record.primaryFailures += 1;
-        else record.backupFailures += 1;
-        record.eligibleSamples += 1;
-        record.lastMeasuredAt = at;
-      } else if (outcome === "latency_sample") {
-        updateLatency(record, sample, at, false);
-      }
-
-      prune(at);
-      return true;
-    }
-
-    function fallbackProposal({ baseline, generation, at, mode, reason }) {
-      return Object.freeze({
-        strategyVersion: STRATEGY_VERSION,
-        sessionGeneration: Number.isInteger(generation) ? generation : null,
-        orderedApprovedRouteIds: Object.freeze([...baseline]),
-        predictedCompletionMs: null,
-        confidence: 0,
-        confidenceKind: "uncalibrated_sample_support",
-        explorationRouteId: null,
-        reasonCodes: Object.freeze([mode === "shadow" ? "n1.shadow_only" : "n1.backup_advice", "n1.baseline_ect_fallback", reason]),
-        expiryMonotonicMs: (at ?? 0) + proposalAge,
-        fallback: "BASELINE_ECT",
-        mode
-      });
-    }
-
-    function propose(context = {}) {
-      const at = finite(now(), 0, Number.MAX_SAFE_INTEGER);
-      const generation = finite(context.sessionGeneration, 0, Number.MAX_SAFE_INTEGER);
-      const rawApproved = Array.isArray(context.approvedRouteIds) ? context.approvedRouteIds : [];
-      const approved = [...new Set(rawApproved.map((id) => String(id || "")))].filter((id) => ROUTE_ID.test(id)).slice(0, 16);
-      const rawBaseline = Array.isArray(context.baselineEctRouteIds) ? context.baselineEctRouteIds : approved;
-      const approvedSet = new Set(approved);
-      const baseline = [...new Set([...rawBaseline, ...approved].map((id) => String(id || "")))].filter((id) => approvedSet.has(id));
-      const requestClass = String(context.requestClass || "");
-      const ect = String(context.ect || "");
-      const expectedBytes = finite(context.expectedBytes, 1, 2 ** 31);
-      const bufferAheadSeconds = finite(context.bufferAheadSeconds, 0, 3600);
-      const mode = context.backupAdvice === true ? "backup_advice" : "shadow";
-      const keep = reason => fallbackProposal({ baseline, generation, at, mode, reason });
-
-      prune(at ?? 0);
-      if (!isEnabled) return keep("n1.flag_off");
-      if (at === null || generation === null || !Number.isInteger(generation) || generation !== activeGeneration) {
-        return keep("n1.stale_or_invalid_generation");
-      }
-      if (approved.length === 0 || baseline.length === 0 || !REQUEST_CLASSES.has(requestClass)
-        || !ECTS.has(ect) || expectedBytes === null || bufferAheadSeconds === null) {
-        return keep("n1.missing_or_invalid_context");
-      }
-
-      const routeRecords = new Map();
-      let eligibleCount = 0;
-      for (const routeId of approved) {
-        const record = records.get(recordKey(routeId, requestClass, ect)) || null;
-        routeRecords.set(routeId, record);
-        eligibleCount += record?.eligibleSamples || 0;
-      }
-      if (eligibleCount < requiredSamples) {
-        return keep("n1.cold_start_or_insufficient_samples");
-      }
-
-      const scoreByRoute = new Map();
-      const completionByRoute = new Map();
-      for (const routeId of approved) {
-        const record = routeRecords.get(routeId);
-        if (!record || record.eligibleSamples < requiredSamples) continue;
-        if (record.primarySuccesses + record.backupSuccesses === 0) {
-          scoreByRoute.set(routeId, -Infinity); // Repeated failure may demote, never promote.
-          continue;
-        }
-        if (record.ttfbEwmaMs === null || record.lastGoodputAt === null || at - record.lastGoodputAt >= maxAge) continue;
-        const sampledReliability = sampleBeta(record.alpha, record.beta, rng);
-        const ttfbMs = record.ttfbEwmaMs;
-        const goodput = record.goodputEwmaBps;
-        const completionMs = ttfbMs + (expectedBytes / goodput) * 1000 + record.jitterEwmaMs * 2;
-        const reliability = Math.max(0.01, Math.min(0.999, sampledReliability));
-        const score = Math.log(reliability) - Math.log(Math.max(1, completionMs));
-        if (Number.isFinite(score) && Number.isFinite(completionMs)) {
-          scoreByRoute.set(routeId, score);
-          completionByRoute.set(routeId, completionMs);
-        }
-      }
-      if (completionByRoute.size === 0) {
-        return keep("n1.model_unavailable");
-      }
-
-      // Cold entries are barriers: moving a measured route across one would rank a pair
-      // without comparable evidence. Within a measured run ties retain baseline order.
-      const ranked = [...baseline];
-      for (let start = 0; start < ranked.length;) {
-        if (!scoreByRoute.has(ranked[start])) { start += 1; continue; }
-        let end = start + 1;
-        while (end < ranked.length && scoreByRoute.has(ranked[end])) end += 1;
-        const ordered = ranked.slice(start, end).sort((left, right) => {
-          const a = scoreByRoute.get(left), b = scoreByRoute.get(right);
-          return a === b ? 0 : b - a;
-        });
-        ranked.splice(start, ordered.length, ...ordered);
-        start = end;
-      }
-
-      let explorationRouteId = null;
-      if (mode === "shadow" && context.allowExploration === true && bufferAheadSeconds >= explorationFloor && ranked.length > 1) {
-        const verifiedPrimary = ranked[0];
-        const coldRoute = completionByRoute.has(verifiedPrimary)
-          && baseline.find((id) => id !== verifiedPrimary && !routeRecords.get(id));
-        if (coldRoute) {
-          explorationRouteId = coldRoute;
-          ranked.splice(ranked.indexOf(coldRoute), 1);
-          ranked.splice(1, 0, coldRoute);
-        }
-      }
-
-      const support = Math.min(1, eligibleCount / (approved.length * requiredSamples));
-      const reasonCodes = [mode === "shadow" ? "n1.shadow_only" : "n1.backup_advice", "n1.thompson_sample_frozen_per_round", "n1.confidence_uncalibrated"];
-      if (explorationRouteId) reasonCodes.push("n1.one_bounded_exploration_slot");
-      if (bufferAheadSeconds < explorationFloor) reasonCodes.push("n1.exploration_suppressed_low_buffer");
-
-      return Object.freeze({
-        strategyVersion: STRATEGY_VERSION,
-        sessionGeneration: generation,
-        orderedApprovedRouteIds: Object.freeze(ranked),
-        predictedCompletionMs: completionByRoute.get(ranked[0]) ?? null,
-        confidence: support,
-        confidenceKind: "uncalibrated_sample_support",
-        explorationRouteId,
-        reasonCodes: Object.freeze(reasonCodes),
-        expiryMonotonicMs: at + proposalAge,
-        fallback: "BASELINE_ECT",
-        mode
-      });
-    }
-
-    function snapshot() {
-      prune();
-      return Object.freeze({
-        enabled: isEnabled,
-        sessionGeneration: activeGeneration,
-        recordCount: records.size,
-        records: Object.freeze([...records.values()].map((record) => Object.freeze({ ...record })))
-      });
-    }
-
-    return Object.freeze({
-      beginSession,
-      recordSample,
-      propose,
-      setEnabled(value) {
-        isEnabled = value === true;
-        if (!isEnabled) records.clear();
-        return isEnabled;
-      },
-      clear() { records.clear(); },
-      snapshot
-    });
-  }
-
-  return Object.freeze({ STRATEGY_VERSION, createRouteIntelligence });
-});
-
+/* src/nova/buffer-forecaster.js */
 (function installNovaBufferForecaster(root, factory) {
   "use strict";
   const api = factory();
@@ -3528,40 +3120,33 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
   return Object.freeze({ STRATEGY_VERSION, commonPlayableCoverageSeconds, createBufferForecaster });
 });
 
+/* src/nova/transport-observer.js */
 (function installNovaTransportObserver(root, factory) {
   "use strict";
   const commonJs = typeof module === "object" && module.exports;
-  const routeApi = commonJs ? require("./route-intelligence.js") : root?.__BTR_NOVA_ROUTE_INTELLIGENCE__;
   const bufferApi = commonJs ? require("./buffer-forecaster.js") : root?.__BTR_NOVA_BUFFER_FORECASTER__;
-  const api = factory(root, routeApi, bufferApi);
+  const api = factory(root, bufferApi);
   if (commonJs) module.exports = api;
   if (root) root.__BTR_NOVA_TRANSPORT_OBSERVER__ = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function createNovaTransportObserverModule(defaultRoot, defaultRouteApi, defaultBufferApi) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function createNovaTransportObserverModule(defaultRoot, defaultBufferApi) {
   "use strict";
 
-  // 0.7.0 connects NOVA to the downloader's own per-attempt records (registerAttemptObserver in
+  // Connects NOVA to the downloader's own per-attempt records (registerAttemptObserver in
   // idm-downloader.js). Each record names its downloader (one per player, the generation) and
-  // its attempt, so nothing has to be inferred from URLs, timing or callback order, which is
-  // why 0.6.0 had to leave this unavailable. N9 keeps local samples, N1 learns route order and
-  // N2 learns delivery times. Nothing reaches the download unless the takeover switch is on
-  // (controlledMode, off by default): then N1 orders the routes a piece tries after its first,
-  // through the downloader's registerRouteAdvisor, which uses only an exact reordering.
+  // its attempt, so nothing has to be inferred from URLs, timing or callback order. N9 keeps
+  // local samples and N2 learns delivery times, only while N9 is on. Nothing here reaches the
+  // download: BTR alone decides the order of nodes (the N1 takeover was removed in 0.9.0).
   const CAPABILITIES = Object.freeze({
     transportAttribution: "downloader_attempt",
-    asyncRequestProvenance: "downloader_attempt_id",
-    automaticN1Ingestion: "shadow",
-    resolverOutcomeObservation: "disabled"
+    asyncRequestProvenance: "downloader_attempt_id"
   });
   const OFF_CAPABILITIES = Object.freeze({
     transportAttribution: "unavailable",
-    asyncRequestProvenance: "unavailable",
-    automaticN1Ingestion: "disabled",
-    resolverOutcomeObservation: "disabled"
+    asyncRequestProvenance: "unavailable"
   });
   const ECTS = new Set(["slow-2g", "2g", "3g", "4g"]);
   const OUTCOMES = new Set(["success", "timeout", "http-refused", "range-mismatch", "abort", "network-error"]);
   const ROLES = new Set(["primary", "hedge", "probe", "last_chance", "startup_meta", "retry"]);
-  const MAX_ADVISED_HOSTS = 16;
   const MAX_ROUTES = 999;
   const MAX_QUEUE = 512;
 
@@ -3576,20 +3161,6 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
       const value = root?.navigator?.connection?.effectiveType;
       return ECTS.has(value) ? value : "unknown";
     } catch (_error) { return "unknown"; }
-  }
-
-  function readBufferAhead(root) {
-    try {
-      const video = root?.document?.querySelector?.("video");
-      if (!video) return null;
-      const playhead = Number(video.currentTime);
-      const ranges = video.buffered;
-      if (!Number.isFinite(playhead) || !ranges) return null;
-      for (let index = 0; index < Math.min(128, ranges.length); index += 1) {
-        if (ranges.start(index) <= playhead && playhead <= ranges.end(index)) return Math.min(3600, ranges.end(index) - playhead);
-      }
-      return 0;
-    } catch (_error) { return null; }
   }
 
   // What N2 needs from the page's video element. The element's buffered ranges are already the
@@ -3640,42 +3211,10 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
     };
   }
 
-  // N1's own validation is strict and fail-closed; this builds only samples it can accept.
-  // Copies cut off after another copy won carry no winner evidence here, so they stay in N9.
-  // A timeout, a rejected fetch or a 5xx is the route's own failure whichever copy met it, so
-  // hedges and retries count too: BTR reacts to every failure, and N1 must not lag behind it.
-  // A completed backup Range counts on the same terms, including a resumed suffix. The
-  // downloader supplies the *requested suffix* length, never the inherited prefix length.
-  function n1Sample(item, routeId, ect) {
-    const base = { provenance: "actual_request", sessionGeneration: item.generation, routeId, requestClass: item.kind, ect, httpStatus: item.status, role: item.role };
-    const firstTry = item.role === "primary" || item.role === "startup_meta";
-    const failure = firstTry ? "primary_failure" : "backup_failure";
-    if (item.outcome === "success") {
-      if (item.status !== 206 || !Number.isSafeInteger(item.bytes) || item.bytes <= 0 || item.bytes !== item.pieceBytes) return null;
-      return { ...base, outcome: firstTry ? "primary_success" : "backup_success",
-        ttfbMs: item.firstByteMs, bytes: item.bytes, pieceBytes: item.pieceBytes, durationMs: item.elapsedMs };
-    }
-    if (item.outcome === "http-refused") {
-      if (item.status === 429) return { ...base, outcome: "rate_limited" };
-      if (item.status >= 400 && item.status < 500) return { ...base, outcome: "http_refused" };
-      if (item.status >= 500) return { ...base, outcome: failure, failureClass: "http_5xx", failureEvidence: "http_status" };
-      return null;
-    }
-    if (item.outcome === "timeout" && item.errorName === "TimeoutError") {
-      return { ...base, httpStatus: 0, outcome: failure, failureClass: "timeout", failureEvidence: "timeout_error", errorName: "TimeoutError" };
-    }
-    if (item.outcome === "network-error" && item.errorName === "TypeError") {
-      return { ...base, httpStatus: 0, outcome: failure, failureClass: "network", failureEvidence: "fetch_rejection", errorName: "TypeError" };
-    }
-    return null;
-  }
-
-  function createTransportObserver({ root = defaultRoot, routeIntelligence = defaultRouteApi, bufferForecaster = defaultBufferApi, schedule = null, clock = null, random = null } = {}) {
+  function createTransportObserver({ root = defaultRoot, bufferForecaster = defaultBufferApi, schedule = null, clock = null } = {}) {
     if (!root) return null;
     let installed = false;
     let registered = false;
-    let advising = false;
-    let currentAdvise = null;
     let currentSession = null;
     // Kept out of the session object, which the page can reach: nothing but the downloader's
     // registered observer can feed evidence in.
@@ -3687,12 +3226,7 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
     function onAttempt(record) {
       currentAccept?.(record);
     }
-    function onAdvise(request) {
-      return currentAdvise ? currentAdvise(request) : null;
-    }
-    const capabilities = () => (registered
-      ? Object.freeze({ ...CAPABILITIES, routeOrderControl: advising ? "takeover_switch" : "unavailable" })
-      : Object.freeze({ ...OFF_CAPABILITIES, routeOrderControl: "unavailable" }));
+    const capabilities = () => (registered ? CAPABILITIES : OFF_CAPABILITIES);
 
     // Reads the downloader factory once to register; replaces nothing and wraps nothing.
     function install() {
@@ -3702,46 +3236,25 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
       try { factory = root.__BILI_IDM_DOWNLOADER_FACTORY__; } catch (_error) { factory = null; }
       try { registered = factory?.registerAttemptObserver?.(onAttempt) === true; }
       catch (_error) { registered = false; }
-      try { advising = registered && factory?.registerRouteAdvisor?.(onAdvise) === true; }
-      catch (_error) { advising = false; }
       return true;
     }
 
     // One session only: a second caller, such as a page script, gets nothing and cannot take
-    // over the records or the advice.
+    // over the records.
     function connect({ flags, telemetry } = {}) {
       if (currentSession) return null;
       const queue = [];
       let flushScheduled = false;
       let generation = null;
-      let n1 = null;
       let n2 = null;
       const aliases = new Map();
       const routes = new Map();
       const roles = new Map();
-      const counts = { attempts: 0, dropped: 0, late: 0, n9Samples: 0, n1Accepted: 0, n1Rejected: 0, n1NoEct: 0, n2Accepted: 0 };
-      const takeover = { asked: 0, applied: 0, unchanged: 0, hedgeTargetChanged: 0, fallbacks: Object.create(null) };
-      const comparison = { proposals: 0, modelProposals: 0, agreements: 0, disagreements: 0, agreeAbsErrorMs: 0, disagreeActualMs: 0, disagreePredictedMs: 0, timedAgreements: 0, timedDisagreements: 0 };
-
-      const flag = (name) => {
-        try { return flags?.isEnabled?.(name) === true; }
+      const counts = { attempts: 0, dropped: 0, late: 0, n9Samples: 0, n2Accepted: 0 };
+      const active = () => {
+        try { return flags?.isEnabled?.("n9Telemetry") === true; }
         catch (_error) { return false; }
       };
-      const n9On = () => flag("n9Telemetry");
-      const takeoverOn = () => flag("controlledMode");
-      // Learning runs while either is on: the switch needs N1's samples even with N9 off.
-      const active = () => n9On() || takeoverOn();
-
-      function ensureN1() {
-        if (n1 || typeof routeIntelligence?.createRouteIntelligence !== "function") return n1;
-        try {
-          n1 = routeIntelligence.createRouteIntelligence({
-            enabled: true, ...(typeof clock === "function" ? { clock } : {}), ...(typeof random === "function" ? { random } : {})
-          });
-        }
-        catch (_error) { n1 = null; }
-        return n1;
-      }
 
       function ensureN2() {
         if (n2 || typeof bufferForecaster?.createBufferForecaster !== "function") return n2;
@@ -3768,31 +3281,6 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
         return stats;
       }
 
-      function compare(engine, item, routeId, ect) {
-        const approved = [...new Set([routeId, ...[...routes.keys()]])];
-        let proposal = null;
-        try {
-          proposal = engine.propose({
-            sessionGeneration: generation, approvedRouteIds: approved, baselineEctRouteIds: approved,
-            requestClass: item.kind, ect, expectedBytes: Math.max(1, item.pieceBytes), bufferAheadSeconds: readBufferAhead(root) ?? 0
-          });
-        } catch (_error) { return; }
-        if (!proposal) return;
-        comparison.proposals += 1;
-        if (proposal.reasonCodes?.includes?.("n1.baseline_ect_fallback")) return;
-        comparison.modelProposals += 1;
-        const pick = proposal.orderedApprovedRouteIds?.[0];
-        const predicted = finite(proposal.predictedCompletionMs, 0, 24 * 60 * 60 * 1000);
-        const timed = item.outcome === "success" && predicted !== null && item.elapsedMs > 0;
-        if (pick === routeId) {
-          comparison.agreements += 1;
-          if (timed) { comparison.timedAgreements += 1; comparison.agreeAbsErrorMs += Math.abs(predicted - item.elapsedMs); }
-        } else {
-          comparison.disagreements += 1;
-          if (timed) { comparison.timedDisagreements += 1; comparison.disagreeActualMs += item.elapsedMs; comparison.disagreePredictedMs += predicted; }
-        }
-      }
-
       function ingest(item) {
         const routeId = alias(item.host);
         if (!routeId) return;
@@ -3817,43 +3305,31 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
         if (item.outcome === "success") { role.successes += 1; role.successMs += item.elapsedMs; role.successBytes += item.bytes; }
         if (item.firstByteMs !== null) { role.firstByteMsTotal += item.firstByteMs; role.firstByteCount += 1; }
 
-        if (n9On()) try {
+        try {
           if (telemetry?.record?.({
             type: "network_sample", provenance: "actual_request", routeId, requestClass: item.kind,
             outcome: item.outcome, status: item.status >= 100 ? item.status : undefined, bytes: item.bytes, durationMs: item.elapsedMs
           })) counts.n9Samples += 1;
         } catch (_error) {}
 
-        // One generation per player: a seek keeps what N1 learned, a new video or part starts
+        // One generation per player: a seek keeps what N2 learned, a new video or part starts
         // afresh, and an attempt still finishing for the previous player is not counted.
-        const engine = ensureN1();
-        if (!engine) return;
         if (generation === null || item.generation > generation) {
           generation = item.generation;
-          engine.beginSession(generation);
           try { ensureN2()?.beginSession(generation); } catch (_error) {}
         } else if (item.generation < generation) {
           counts.late += 1;
           return;
         }
-        const ect = item.ect;
-        if (ect === "unknown") counts.n1NoEct += 1; // Observed without a browser ECT label; still eligible.
         if (item.outcome === "success" && (item.kind === "video" || item.kind === "audio")
           && (item.role === "primary" || item.role === "startup_meta")) {
           try {
             if (ensureN2()?.recordDeliverySample({
               provenance: "actual_request", outcome: "primary_success", sessionGeneration: generation,
-              requestClass: item.kind, ect, durationMs: item.elapsedMs, httpStatus: item.status
+              requestClass: item.kind, ect: item.ect, durationMs: item.elapsedMs, httpStatus: item.status
             }) === true) counts.n2Accepted += 1;
           } catch (_error) {}
         }
-        const sample = n1Sample(item, routeId, ect);
-        if (!sample) return;
-        if (item.role === "primary") compare(engine, item, routeId, ect);
-        let accepted = false;
-        try { accepted = engine.recordSample(sample) === true; } catch (_error) {}
-        if (accepted) counts.n1Accepted += 1;
-        else counts.n1Rejected += 1;
       }
 
       function flush() {
@@ -3871,65 +3347,8 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
         routes.clear();
         roles.clear();
         generation = null;
-        try { n1?.clear?.(); } catch (_error) {}
         try { n2?.clear?.(); } catch (_error) {}
         for (const key of Object.keys(counts)) counts[key] = 0;
-        for (const key of Object.keys(comparison)) comparison[key] = 0;
-        takeover.asked = takeover.applied = takeover.unchanged = takeover.hedgeTargetChanged = 0;
-        for (const key of Object.keys(takeover.fallbacks)) delete takeover.fallbacks[key];
-      }
-
-      // The takeover switch. The downloader asks with the hosts a piece would try after its
-      // first, in its own order; N1 answers with an order of those indices, or null to keep
-      // BTR's. Hosts stay inside this observer: N1 sees route aliases only.
-      function advise(request) {
-        if (!takeoverOn()) return null;
-        takeover.asked += 1;
-        const keep = (reason) => {
-          takeover.fallbacks[reason] = (takeover.fallbacks[reason] || 0) + 1;
-          return null;
-        };
-        const engine = n1;
-        if (!engine || generation === null) return keep("not_learned_yet");
-        if (!request || request.generation !== generation) return keep("other_player");
-        const kind = request.kind === "video" || request.kind === "audio" ? request.kind : null;
-        const hosts = Array.isArray(request.hosts) ? request.hosts : null;
-        if (!kind || !hosts || hosts.length < 2 || hosts.length > MAX_ADVISED_HOSTS) return keep("invalid_request");
-        const ids = [];
-        for (const host of hosts) {
-          const clean = typeof host === "string" && /^[a-z0-9.-]{1,253}$/i.test(host) ? host.toLowerCase() : null;
-          const id = clean ? alias(clean) : null;
-          if (!id) return keep("invalid_request");
-          ids.push(id);
-        }
-        const unique = [...new Set(ids)];
-        if (unique.length < 2) return keep("single_route");
-        if (unique.length !== ids.length) return keep("ambiguous_same_host");
-        const expectedBytes = finite(request.pieceBytes, 1, 2 ** 31);
-        if (expectedBytes === null) return keep("invalid_request");
-        const ect = readEct(root);
-        let proposal = null;
-        try {
-          proposal = engine.propose({
-            sessionGeneration: generation, approvedRouteIds: unique, baselineEctRouteIds: unique, requestClass: kind, ect,
-            expectedBytes, bufferAheadSeconds: readBufferAhead(root) ?? 0, allowExploration: false, backupAdvice: true
-          });
-        } catch (_error) { return keep("n1_error"); }
-        const ordered = proposal?.orderedApprovedRouteIds;
-        if (!Array.isArray(ordered) || proposal.reasonCodes?.includes?.("n1.baseline_ect_fallback")) {
-          const reason = proposal?.reasonCodes?.find?.((code) => code !== "n1.baseline_ect_fallback" && code !== "n1.shadow_only" && code !== "n1.backup_advice");
-          return keep(typeof reason === "string" ? reason.replace(/^n1\./, "") : "n1_fallback");
-        }
-        if (ordered.length !== ids.length || new Set(ordered).size !== ids.length || !ordered.every(id => ids.includes(id))) {
-          return keep("invalid_proposal");
-        }
-        const order = ordered.map(id => ids.indexOf(id));
-        if (order.every((value, index) => value === index)) takeover.unchanged += 1;
-        else {
-          takeover.applied += 1;
-          if (ids[order[0]] !== ids[0]) takeover.hedgeTargetChanged += 1;
-        }
-        return order;
       }
 
       function forecast(ect) {
@@ -3966,13 +3385,12 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
 
       const session = Object.freeze({
         clear() { reset(); },
-        // A flag change: with N9 and the takeover switch both off, everything learned is forgotten.
+        // A flag change: with N9 off, everything learned is forgotten.
         sync() {
           if (!active()) reset();
           return true;
         },
         snapshot() {
-          const n1Snapshot = (() => { try { return n1?.snapshot?.() || null; } catch (_error) { return null; } })();
           const isActive = active();
           const ectBucket = isActive ? readEct(root) : null;
           return Object.freeze({
@@ -3981,19 +3399,9 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
             routeCount: routes.size,
             transferCount: counts.attempts,
             pendingTransferCount: queue.length,
-            n1Requested: (() => { try { return flags?.isEnabled?.("n1RouteIntelligence") === true; } catch (_error) { return false; } })(),
             connected: registered,
             active: isActive,
             capabilities: capabilities(),
-            takeover: Object.freeze({
-              enabled: takeoverOn(),
-              available: advising,
-              asked: takeover.asked,
-              applied: takeover.applied,
-              unchanged: takeover.unchanged,
-              hedgeTargetChanged: takeover.hedgeTargetChanged,
-              fallbacks: Object.freeze({ ...takeover.fallbacks })
-            }),
             byRole: Object.freeze(Object.fromEntries([...roles].map(([name, stats]) => [name, Object.freeze({
               attempts: stats.attempts, successes: stats.successes,
               meanSuccessMs: stats.successes ? Math.round(stats.successMs / stats.successes) : null,
@@ -4011,23 +3419,12 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
               hedges: stats.hedges, bytes: stats.bytes,
               meanMBps: stats.successMs > 0 ? Math.round(stats.successBytes / stats.successMs * 1000 / 1048576 * 100) / 100 : null,
               meanFirstByteMs: stats.firstByteCount ? Math.round(stats.firstByteMsTotal / stats.firstByteCount) : null
-            }))),
-            routeIntelligence: Object.freeze({ enabled: Boolean(n1Snapshot?.enabled), recordCount: n1Snapshot?.recordCount || 0 }),
-            n1Comparison: Object.freeze({
-              proposals: comparison.proposals,
-              modelProposals: comparison.modelProposals,
-              agreements: comparison.agreements,
-              disagreements: comparison.disagreements,
-              meanAbsErrorMsWhenAgreeing: comparison.timedAgreements ? Math.round(comparison.agreeAbsErrorMs / comparison.timedAgreements) : null,
-              meanActualMsWhenDisagreeing: comparison.timedDisagreements ? Math.round(comparison.disagreeActualMs / comparison.timedDisagreements) : null,
-              meanPredictedMsForN1PickWhenDisagreeing: comparison.timedDisagreements ? Math.round(comparison.disagreePredictedMs / comparison.timedDisagreements) : null
-            })
+            })))
           });
         }
       });
       currentSession = session;
       currentAccept = accept;
-      currentAdvise = advise;
       return session;
     }
 
@@ -4035,7 +3432,7 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
       install,
       connect,
       snapshot() {
-        return currentSession?.snapshot() || Object.freeze({ sessionGeneration: null, routeCount: 0, transferCount: 0, pendingTransferCount: 0, n1Requested: false, connected: registered, active: false, capabilities: capabilities(), routeIntelligence: Object.freeze({ enabled: false, recordCount: 0 }) });
+        return currentSession?.snapshot() || Object.freeze({ sessionGeneration: null, routeCount: 0, transferCount: 0, pendingTransferCount: 0, connected: registered, active: false, capabilities: capabilities() });
       }
     });
   }
@@ -4043,6 +3440,7 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
   return Object.freeze({ createTransportObserver, CAPABILITIES });
 });
 
+/* src/nova/command-mac.js */
 (function installNovaCommandMac(root, factory) {
   "use strict";
   const api = factory();
@@ -4215,6 +3613,7 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
   return freeze({ createCommandMac, hmacSha256Hex });
 });
 
+/* src/nova/legacy-adapter.js */
 (function installNovaLegacyAdapter(root, factory) {
   "use strict";
   const commonJs = typeof module === "object" && module.exports;
@@ -4231,17 +3630,10 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
   const freeze = Object.freeze;
 
   const PREFERENCE_KEY = "n9TelemetryEnabled";
-  const TAKEOVER_PREFERENCE_KEY = "novaTakeoverEnabled";
   // What each NOVA module does in this build, shown with the diagnostics.
   const MODULE_STATUS = freeze({
-    n1: "uses validated ranges and attributable failures; with takeover on, ranks comparable backups and preserves cold-route order",
     n2: "learns delivery times; forecasts the playable buffer (uncalibrated, display only)",
-    n3: "not connected: startup control requires a calibrated N2 stall probability",
-    n4: "not connected: smaller pieces cost extra round trips on slow routes",
-    n5: "not connected: its stricter hedge policy permits fewer rescues",
-    n6: "not connected: persistent video storage stays off",
-    n7: "not connected: pacing can add delay",
-    n8: "no code"
+    n9: "records a local trace in memory while it is switched on"
   });
   const VIDEO_EVENTS = freeze({
     loadstart: "media_load_start",
@@ -4463,14 +3855,7 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
     catch (_error) { return false; }
   }
 
-  // The takeover switch's setter is returned beside the session, never put on an object a page
-  // script can reach, nor in a shared map a patched prototype could read: only the userscript
-  // menu, through the page bridge, can change how BTR downloads.
   function createSession(options = {}) {
-    return openSession(options).session;
-  }
-
-  function openSession(options = {}) {
     const doc = options.document || root?.document || null;
     const clock = typeof options.clock === "function" ? options.clock : monotonicClock;
     const rawFlags = flagsApi.createFeatureFlags();
@@ -4487,12 +3872,6 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
         transportSession?.sync?.();
         return result;
       },
-      setShadowRouteIntelligence(enabled) { return flags.set("n1RouteIntelligence", enabled); },
-      setShadowBufferForecast(enabled) { return flags.set("n2BufferForecast", enabled); },
-      setShadowStartupPolicy(enabled) { return flags.set("n3StartupPolicy", enabled); },
-      setShadowRangePolicy(enabled) { return flags.set("n4RangePolicy", enabled); },
-      setShadowHedgeController(enabled) { return flags.set("n5HedgeController", enabled); },
-      setShadowFlowPacer(enabled) { return flags.set("n7FlowPacer", enabled); },
       enableShadowTelemetry() { return flags.set("n9Telemetry", true); },
       disableShadowTelemetry() { return flags.set("n9Telemetry", false); }
     });
@@ -4578,12 +3957,6 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
       transportSession?.clear?.();
     }
 
-    function setTakeover(enabled) {
-      const result = rawFlags.setControlledMode(enabled === true);
-      transportSession?.sync?.();
-      return result;
-    }
-
     function setFlag(name, enabled) {
       return flags.set(name, enabled);
     }
@@ -4603,7 +3976,6 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
       for (const event of snapshot.events) counts[event.type] = (counts[event.type] || 0) + 1;
       return freeze({
         enabled: flags.isEnabled("n9Telemetry"),
-        takeover: flags.isEnabled("controlledMode"),
         storage: "memory-only",
         eventCount: snapshot.eventCount,
         estimatedBytes: snapshot.estimatedBytes,
@@ -4617,7 +3989,7 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
       });
     }
 
-    const session = freeze({
+    return freeze({
       flags,
       telemetry,
       transportObserver: transportSession,
@@ -4630,7 +4002,6 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
       startObservation,
       stopObservation
     });
-    return { session, setTakeover };
   }
 
   function renderDashboard(doc, session) {
@@ -4679,35 +4050,12 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
     }
   }
 
-  // Why N1 left BTR's order as it was, in the panel's words; any other reason shows as is.
-  const FALLBACK_LABELS = freeze({
-    not_learned_yet: "還在學習", other_player: "換了播放器", single_route: "只有一個節點",
-    ambiguous_same_host: "節點重複", invalid_request: "請求不適用", invalid_proposal: "建議不適用",
-    n1_error: "N1 出錯", n1_fallback: "樣本不足"
-  });
-
-  // One line for BTR's settings panel: is the takeover on, and is it doing anything.
-  function describeTakeover(session) {
-    let takeover = null;
-    try { takeover = session?.summary?.().transport?.takeover || null; } catch (_error) { takeover = null; }
-    if (!takeover) return "無法使用：下載器沒有連上 NOVA";
-    if (!takeover.enabled) return "關閉 · 使用 BTR 原本的節點順序";
-    if (!takeover.asked) return "開啟 · 等待下載";
-    let line = `開啟 · 已調整 ${takeover.applied}/${takeover.asked} 次備用節點順序`;
-    let top = null;
-    for (const [reason, count] of Object.entries(takeover.fallbacks || {})) {
-      if (!top || count > top[1]) top = [reason, count];
-    }
-    if (top) line += ` · 未調整主因：${FALLBACK_LABELS[top[0]] || top[0]}（${top[1]}）`;
-    return line;
-  }
-
   let pageBridgeInstalled = false;
   let pageBridge = null;
 
   function isManagerCommand(command) {
     return command === "enable" || command === "disable" || command === "diagnostics" || command === "export"
-      || command === "clear" || command === "takeover-on" || command === "takeover-off";
+      || command === "clear";
   }
 
   // One bridge per page load. The first call is BTR's own, from the page code it injects at
@@ -4734,7 +4082,6 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
     const authStatus = mac ? "ready" : "unavailable";
     let ready = false;
     let session = null;
-    let setTakeover = null;
     let lastSequence = 0;
     const state = freeze({
       get ready() { return ready; },
@@ -4754,8 +4101,6 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
       else if (command === "diagnostics") renderDashboard(doc, session);
       else if (command === "export") downloadTrace(doc, session, pageRoot.Blob, pageRoot.URL);
       else if (command === "clear") session.clear();
-      else if (command === "takeover-on") setTakeover(true);
-      else if (command === "takeover-off") setTakeover(false);
     }
 
     function onCommand(event) {
@@ -4785,18 +4130,8 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
       if (ready || !doc.documentElement) return ready;
       try {
         // Always this bridge's own session: one found on the page's global object is not adopted.
-        const opened = openSession({ document: doc, clock: options.clock, MutationObserver: options.MutationObserver, transportBridge: options.transportBridge });
-        session = opened.session;
-        setTakeover = opened.setTakeover;
+        session = createSession({ document: doc, clock: options.clock, MutationObserver: options.MutationObserver, transportBridge: options.transportBridge });
         pageRoot.__BTR_NOVA_SESSION__ = session;
-        // BTR's settings panel shows the switch and what it is doing. It only reads: the switch
-        // itself is handled by the manager, which sees the user's real click.
-        try {
-          options.panelView?.(freeze({
-            isOn: () => session.flags.isEnabled("controlledMode"),
-            describe: () => describeTakeover(session)
-          }));
-        } catch (_error) {}
         if (mac) doc.addEventListener("btr-nova-manager-command", onCommand);
         ready = true;
         doc.documentElement.setAttribute?.("data-btr-nova-page-ready", "1");
@@ -4831,31 +4166,19 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
   async function bootstrap(options = {}) {
     const doc = options.document || root?.document || null;
     const manager = options.managerApi || null;
-    const { session, setTakeover } = openSession({ document: doc, clock: options.clock, MutationObserver: options.MutationObserver, transportBridge: options.transportBridge });
+    const session = createSession({ document: doc, clock: options.clock, MutationObserver: options.MutationObserver, transportBridge: options.transportBridge });
     try {
       if (typeof manager?.getValue === "function" && await manager.getValue(PREFERENCE_KEY, false) === true) session.enable();
     } catch (_error) {
       // A broken local preference API leaves N9 disabled.
     }
-    try {
-      if (typeof manager?.getValue === "function" && await manager.getValue(TAKEOVER_PREFERENCE_KEY, false) === true) setTakeover(true);
-    } catch (_error) {
-      // and the takeover switch off.
-    }
-
     const savePreference = async (enabled) => {
       try { if (typeof manager?.setValue === "function") await manager.setValue(PREFERENCE_KEY, enabled === true); }
-      catch (_error) {}
-    };
-    const saveTakeover = async (enabled) => {
-      try { if (typeof manager?.setValue === "function") await manager.setValue(TAKEOVER_PREFERENCE_KEY, enabled === true); }
       catch (_error) {}
     };
     const commands = [
       ["NOVA: Enable local N9 shadow telemetry", async () => { session.enable(); await savePreference(true); }],
       ["NOVA: Disable local N9 shadow telemetry", async () => { session.disable(); await savePreference(false); }],
-      ["NOVA 接管（實驗）：開啟", async () => { setTakeover(true); await saveTakeover(true); }],
-      ["NOVA 接管（實驗）：關閉", async () => { setTakeover(false); await saveTakeover(false); }],
       ["NOVA: Open local diagnostics", () => renderDashboard(doc, session)],
       ["NOVA: Export current local trace", () => downloadTrace(doc, session, options.Blob, options.URL)],
       ["NOVA: Clear current local trace", () => session.clear()]
@@ -4872,7 +4195,6 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
 
   return freeze({
     PREFERENCE_KEY,
-    TAKEOVER_PREFERENCE_KEY,
     MODULE_STATUS,
     VIDEO_EVENTS,
     bufferAheadSeconds,
@@ -4885,1149 +4207,10 @@ if (typeof module === "object" && module && "exports" in module) module.exports 
   });
 });
 
-(function installNovaStartupPolicy(root, factory) {
-  "use strict";
-  const api = factory();
-  if (typeof module === "object" && module.exports) module.exports = api;
-  if (root) root.__BTR_NOVA_STARTUP_POLICY__ = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function createNovaStartupPolicyModule() {
-  "use strict";
-
-const STRATEGY_VERSION = "nova-n3-startup-shadow-0.3.1";
-const MIN_TARGET_SECONDS = 2.5;
-const MAX_TARGET_SECONDS = 12;
-const N2_RISK_KINDS = new Set(["calibrated_stall_probability", "known_common_buffer_exceeds_horizon"]);
-
-  function finite(value, min, max) {
-    return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max ? value : null;
-  }
-
-  function defaultClock() {
-    try { return globalThis.performance.now(); }
-    catch (_error) { return Date.now(); }
-  }
-
-  function clampTarget(value) {
-    return Math.max(MIN_TARGET_SECONDS, Math.min(MAX_TARGET_SECONDS, value));
-  }
-
-  function createStartupPolicy({ clock = defaultClock, enabled = false, proposalTtlMs = 3000 } = {}) {
-    const now = typeof clock === "function" ? clock : defaultClock;
-    const ttl = finite(proposalTtlMs, 100, 30000) ?? 3000;
-    let generation = null;
-    let active = enabled === true;
-    let decisionSequence = 0;
-
-    function beginSession(sessionGeneration) {
-      const value = finite(sessionGeneration, 0, Number.MAX_SAFE_INTEGER);
-      if (value === null || !Number.isInteger(value)) return false;
-      if (generation !== value) decisionSequence = 0;
-      generation = value;
-      return true;
-    }
-
-    function fallback(context, baseTarget, reason) {
-      const at = finite(now(), 0, Number.MAX_SAFE_INTEGER) ?? 0;
-      const sessionGeneration = finite(context?.sessionGeneration, 0, Number.MAX_SAFE_INTEGER);
-      const forecastExpiry = finite(context?.forecast?.expiryMonotonicMs, 0, Number.MAX_SAFE_INTEGER);
-      return Object.freeze({
-        strategyVersion: STRATEGY_VERSION,
-        sessionGeneration: sessionGeneration !== null && Number.isInteger(sessionGeneration) ? sessionGeneration : null,
-        decisionId: null,
-        baselineTargetSeconds: baseTarget,
-        startupTargetSeconds: baseTarget,
-        finalTargetSeconds: baseTarget,
-        reasonCodes: Object.freeze(["n3.shadow_only", "n3.baseline_fallback", reason]),
-        expiryMonotonicMs: forecastExpiry === null ? at + ttl : Math.min(at + ttl, forecastExpiry),
-        fallback: "BASELINE_STARTUP_TARGET",
-        mode: "shadow"
-      });
-    }
-
-    function propose(context = {}) {
-      const base = finite(context.baselineTargetSeconds, 0, 60);
-      const baseline = base === null ? MIN_TARGET_SECONDS : clampTarget(base);
-      if (!active) return fallback(context, baseline, "n3.flag_off");
-      const sessionGeneration = finite(context.sessionGeneration, 0, Number.MAX_SAFE_INTEGER);
-      if (sessionGeneration === null || !Number.isInteger(sessionGeneration) || sessionGeneration !== generation) {
-        return fallback(context, baseline, "n3.stale_or_invalid_generation");
-      }
-      if (base === null || base < MIN_TARGET_SECONDS || base > MAX_TARGET_SECONDS) {
-        return fallback(context, baseline, "n3.baseline_target_out_of_bounds");
-      }
-      if (context.audioReady !== true || context.videoReady !== true || context.playRequested !== true) {
-        return fallback(context, baseline, "n3.common_readiness_or_play_intent_not_met");
-      }
-      if (context.hidden === true || context.paused === true || context.seeking === true || context.sourceSwitching === true) {
-        return fallback(context, baseline, "n3.inactive_or_transitioning_context");
-      }
-      if (context.hidden !== false || context.paused !== false || context.seeking !== false || context.sourceSwitching !== false) {
-        return fallback(context, baseline, "n3.activity_state_unknown");
-      }
-
-      const at = finite(now(), 0, Number.MAX_SAFE_INTEGER);
-      const forecast = context.forecast;
-      const forecastGeneration = finite(forecast?.sessionGeneration, 0, Number.MAX_SAFE_INTEGER);
-      const forecastExpiry = finite(forecast?.expiryMonotonicMs, 0, Number.MAX_SAFE_INTEGER);
-      const risk = finite(forecast?.pStallWithinH, 0, 1);
-      const calibratedUncertainty = finite(forecast?.calibratedUncertainty, 0, 1);
-      const commonBuffer = finite(forecast?.commonPlayableBufferSeconds, 0, 3600);
-      const calibrationId = typeof forecast?.calibrationId === "string" && /^[a-z\d._:-]{1,80}$/i.test(forecast.calibrationId)
-        ? forecast.calibrationId : null;
-      const calibratedEvidence = forecast?.riskKind === "calibrated_stall_probability"
-        && forecast.calibrationStatus === "calibrated" && calibrationId !== null && calibratedUncertainty !== null;
-      const deterministicBound = forecast?.riskKind === "known_common_buffer_exceeds_horizon"
-        && forecast.calibrationStatus === "deterministic_bound" && risk === 0;
-      if (at === null || forecast?.strategyVersion !== "nova-n2-buffer-0.3.1" || forecast?.mode !== "shadow"
-        || forecastGeneration !== sessionGeneration || forecastExpiry === null || forecastExpiry <= at
-        || !N2_RISK_KINDS.has(forecast?.riskKind) || risk === null || commonBuffer === null
-        || (!calibratedEvidence && !deterministicBound)) {
-        return fallback(context, baseline, "n3.missing_or_invalid_forecast");
-      }
-
-      // Only an explicitly calibrated risk can raise the proposal. Uncalibrated data never
-      // pushes startup below the existing baseline; the final target stays within 8.0 bounds.
-      const canRaise = forecast.riskKind === "calibrated_stall_probability"
-        && calibratedEvidence && forecast.confidence === "high" && calibratedUncertainty <= 0.2 && risk >= 0.5;
-      const increase = canRaise ? Math.min(3, Math.max(0.5, risk * 4)) : 0;
-      const finalTarget = clampTarget(baseline + increase);
-      decisionSequence += 1;
-      const reasons = ["n3.shadow_only", "n3.single_final_target"];
-      if (canRaise) reasons.push("n3.high_confidence_stall_risk");
-      else reasons.push("n3.keep_baseline_target");
-      return Object.freeze({
-        strategyVersion: STRATEGY_VERSION,
-        sessionGeneration,
-        decisionId: `n3-${sessionGeneration}-${decisionSequence}`,
-        baselineTargetSeconds: baseline,
-        startupTargetSeconds: finalTarget,
-        finalTargetSeconds: finalTarget,
-        calibrationId: calibratedEvidence ? calibrationId : null,
-        reasonCodes: Object.freeze(reasons),
-        expiryMonotonicMs: Math.min(at + ttl, forecastExpiry),
-        fallback: "BASELINE_STARTUP_TARGET",
-        mode: "shadow"
-      });
-    }
-
-    return Object.freeze({
-      beginSession,
-      propose,
-      setEnabled(value) { active = value === true; return active; },
-      clear() { decisionSequence = 0; },
-      limits: Object.freeze({ minSeconds: MIN_TARGET_SECONDS, maxSeconds: MAX_TARGET_SECONDS })
-    });
-  }
-
-  return Object.freeze({ STRATEGY_VERSION, MIN_TARGET_SECONDS, MAX_TARGET_SECONDS, createStartupPolicy });
-});
-
-(function installNovaRangePolicy(root, factory) {
-  "use strict";
-  const api = factory();
-  if (typeof module === "object" && module.exports) module.exports = api;
-  if (root) root.__BTR_NOVA_RANGE_POLICY__ = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function createNovaRangePolicyModule() {
-  "use strict";
-
-  const STRATEGY_VERSION = "nova-n4-range-shadow-0.4.1";
-  const MIN_FRAGMENT_BYTES = 16 * 1024;
-  const MAX_FRAGMENT_BYTES = 1024 * 1024;
-  const HARD_BUFFER_BYTES = 8 * 1024 * 1024;
-  const HIGH_WATERMARK_BYTES = 7 * 1024 * 1024;
-  const AUDIO_CRITICAL_SECONDS = 2.5;
-
-  function finite(value, min, max) {
-    return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max ? value : null;
-  }
-
-  function int(value, min, max) {
-    const number = finite(value, min, max);
-    return number === null || !Number.isSafeInteger(number) ? null : number;
-  }
-
-  function defaultClock() {
-    try { return globalThis.performance.now(); }
-    catch (_error) { return Date.now(); }
-  }
-
-  function createRangePolicy({ clock = defaultClock, enabled = false, proposalTtlMs = 2500, ageingMs = 2000 } = {}) {
-    const now = typeof clock === "function" ? clock : defaultClock;
-    const ttl = int(proposalTtlMs, 100, 10000) ?? 2500;
-    const ageing = int(ageingMs, 100, 30000) ?? 2000;
-    let generation = null;
-    let active = enabled === true;
-    let decision = 0;
-
-    function beginSession(value) {
-      const next = int(value, 0, Number.MAX_SAFE_INTEGER);
-      if (next === null) return false;
-      if (generation !== next) decision = 0;
-      generation = next;
-      return true;
-    }
-
-    function fallback(context, reason, at = now()) {
-      const contextGeneration = int(context?.sessionGeneration, 0, Number.MAX_SAFE_INTEGER);
-      const time = finite(at, 0, Number.MAX_SAFE_INTEGER) ?? 0;
-      return Object.freeze({
-        strategyVersion: STRATEGY_VERSION,
-        sessionGeneration: contextGeneration,
-        decisionId: null,
-        priorityClass: null,
-        fragmentSizeBytes: null,
-        deadlineMonotonicMs: null,
-        yieldToAudio: false,
-        activeRangeMutation: false,
-        reasonCodes: Object.freeze(["n4.shadow_only", "n4.baseline_scheduler_fallback", reason]),
-        expiryMonotonicMs: time + ttl,
-        fallback: "BASELINE_SCHEDULER",
-        mode: "shadow"
-      });
-    }
-
-    function propose(context = {}) {
-      const at = finite(now(), 0, Number.MAX_SAFE_INTEGER);
-      const contextGeneration = int(context.sessionGeneration, 0, Number.MAX_SAFE_INTEGER);
-      const baselineOrder = Array.isArray(context.baselineQueueOrder) ? context.baselineQueueOrder : [];
-      const trackKind = typeof context.trackKind === "string" ? context.trackKind : "";
-      const deadline = finite(context.deadlineMonotonicMs, 0, Number.MAX_SAFE_INTEGER);
-      const goodput = finite(context.goodputBytesPerSecond, 1, 2 ** 31);
-      const ageMs = finite(context.taskAgeMs, 0, 60 * 60 * 1000);
-      const bufferBytes = int(context.bufferedBytes, 0, 64 * 1024 * 1024);
-      const inFlightBytes = int(context.inFlightBytes, 0, 64 * 1024 * 1024);
-      const audioAhead = finite(context.audioBufferAheadSeconds, 0, 3600);
-      const commonAhead = finite(context.commonBufferAheadSeconds, 0, 3600);
-      if (!active) return fallback(context, "n4.flag_off", at);
-      if (at === null || contextGeneration === null || contextGeneration !== generation) return fallback(context, "n4.stale_generation", at);
-      if (deadline === null || deadline <= at || goodput === null || ageMs === null || bufferBytes === null || inFlightBytes === null
-        || audioAhead === null || commonAhead === null || !["audio", "video"].includes(trackKind)) {
-        return fallback(context, "n4.missing_or_invalid_context", at);
-      }
-
-      const headroom = Math.max(0, HARD_BUFFER_BYTES - bufferBytes - inFlightBytes);
-      if (bufferBytes >= HIGH_WATERMARK_BYTES || headroom < MIN_FRAGMENT_BYTES) {
-        return fallback(context, "n4.buffer_budget_reached", at);
-      }
-
-      const slackMs = deadline - at;
-      const expectedRemaining = finite(context.expectedRemainingBytes, 1, 2 ** 31);
-      const predictedTransferMs = Math.max(1, (expectedRemaining ?? MIN_FRAGMENT_BYTES) / goodput * 1000);
-      const agePromoted = ageMs >= ageing;
-      const yieldToAudio = trackKind === "video" && audioAhead <= AUDIO_CRITICAL_SECONDS;
-      let priorityClass = trackKind === "audio" && audioAhead <= AUDIO_CRITICAL_SECONDS
-        ? "audio-critical"
-        : context.startup === true ? "startup"
-          : slackMs <= predictedTransferMs ? "deadline" : "normal";
-      if (agePromoted && priorityClass === "normal") priorityClass = "deadline";
-      if (yieldToAudio && priorityClass !== "audio-critical") priorityClass = "background";
-
-      const targetTransferMs = Math.max(50, Math.min(300, slackMs / (priorityClass === "deadline" ? 1.5 : 3)));
-      const desired = Math.max(MIN_FRAGMENT_BYTES, Math.min(MAX_FRAGMENT_BYTES, Math.floor(goodput * targetTransferMs / 1000)));
-      const remaining = expectedRemaining;
-      if (remaining === null) return fallback(context, "n4.invalid_remaining_bytes", at);
-      const fragmentSizeBytes = Math.max(1, Math.min(desired, remaining, headroom));
-      const baselineRank = baselineOrder.indexOf(context.baselineQueueClass);
-      const reasonCodes = ["n4.shadow_only", "n4.in_flight_range_unchanged"];
-      if (priorityClass === "audio-critical") reasonCodes.push("n4.audio_starvation_priority");
-      if (priorityClass === "deadline") reasonCodes.push("n4.deadline_slack_priority");
-      if (agePromoted) reasonCodes.push("n4.ageing_promotion");
-      if (yieldToAudio) reasonCodes.push("n4.video_yields_to_audio");
-      if (baselineRank >= 0) reasonCodes.push("n4.baseline_queue_class_present");
-      decision += 1;
-      return Object.freeze({
-        strategyVersion: STRATEGY_VERSION,
-        sessionGeneration: contextGeneration,
-        decisionId: `n4-${contextGeneration}-${decision}`,
-        priorityClass,
-        fragmentSizeBytes,
-        deadlineMonotonicMs: deadline,
-        yieldToAudio,
-        activeRangeMutation: false,
-        hardLimits: Object.freeze({ maxFragmentBytes: MAX_FRAGMENT_BYTES, maxBufferBytes: HARD_BUFFER_BYTES, highWatermarkBytes: HIGH_WATERMARK_BYTES }),
-        reasonCodes: Object.freeze(reasonCodes),
-        expiryMonotonicMs: Math.min(at + ttl, deadline),
-        fallback: "BASELINE_SCHEDULER",
-        mode: "shadow"
-      });
-    }
-
-    return Object.freeze({
-      beginSession,
-      propose,
-      setEnabled(value) { active = value === true; return active; },
-      clear() { decision = 0; },
-      limits: Object.freeze({ minFragmentBytes: MIN_FRAGMENT_BYTES, maxFragmentBytes: MAX_FRAGMENT_BYTES, hardBufferBytes: HARD_BUFFER_BYTES, highWatermarkBytes: HIGH_WATERMARK_BYTES })
-    });
-  }
-
-  return Object.freeze({ STRATEGY_VERSION, MIN_FRAGMENT_BYTES, MAX_FRAGMENT_BYTES, HARD_BUFFER_BYTES, HIGH_WATERMARK_BYTES, createRangePolicy });
-});
-
-(function installNovaHedgePolicy(root, factory) {
-  "use strict";
-  const api = factory();
-  if (typeof module === "object" && module.exports) module.exports = api;
-  if (root) root.__BTR_NOVA_HEDGE_POLICY__ = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function createNovaHedgePolicyModule() {
-  "use strict";
-
-  const STRATEGY_VERSION = "nova-n5-hedge-shadow-0.4.0";
-  const MAX_EXTRA_BYTES = 2 * 1024 * 1024;
-  const MAX_PER_SEGMENT = 1;
-  const MAX_ACTIVE_HEDGES = 2;
-  const MAX_HEDGE_BUFFER_SECONDS = 8;
-  const NON_DEGRADATION_STATUS = new Set([403, 412, 429]);
-
-  function finite(value, min, max) {
-    const number = Number(value);
-    return Number.isFinite(number) && number >= min && number <= max ? number : null;
-  }
-
-  function defaultClock() {
-    try { return globalThis.performance.now(); }
-    catch (_error) { return Date.now(); }
-  }
-
-  function createHedgePolicy({ clock = defaultClock, enabled = false, proposalTtlMs = 1500 } = {}) {
-    const now = typeof clock === "function" ? clock : defaultClock;
-    const ttl = Math.max(100, Math.min(10000, Number(proposalTtlMs) || 1500));
-    let generation = null;
-    let active = enabled === true;
-    let sequence = 0;
-
-    function beginSession(value) {
-      const next = finite(value, 0, Number.MAX_SAFE_INTEGER);
-      if (next === null || !Number.isInteger(next)) return false;
-      if (generation !== next) sequence = 0;
-      generation = next;
-      return true;
-    }
-
-    function fallback(context, reason, at = now()) {
-      return Object.freeze({
-        strategyVersion: STRATEGY_VERSION,
-        sessionGeneration: Number.isInteger(context?.sessionGeneration) ? context.sessionGeneration : null,
-        decisionId: null,
-        action: "none",
-        maxExtraBytes: 0,
-        reasonCodes: Object.freeze(["n5.shadow_only", "n5.baseline_hedge_fallback", reason]),
-        expiryMonotonicMs: (finite(at, 0, Number.MAX_SAFE_INTEGER) ?? 0) + ttl,
-        fallback: "BASELINE_BUFFER_AWARE_HEDGE",
-        mode: "shadow"
-      });
-    }
-
-    function propose(context = {}) {
-      const at = finite(now(), 0, Number.MAX_SAFE_INTEGER);
-      const sessionGeneration = finite(context.sessionGeneration, 0, Number.MAX_SAFE_INTEGER);
-      if (!active) return fallback(context, "n5.flag_off", at);
-      if (at === null || sessionGeneration === null || !Number.isInteger(sessionGeneration) || sessionGeneration !== generation) {
-        return fallback(context, "n5.stale_generation", at);
-      }
-
-      const status = finite(context.httpStatus, 0, 599) ?? 0;
-      const failureClass = String(context.failureClass || "");
-      const primaryState = String(context.primaryState || "pending");
-      const segmentBytes = finite(context.segmentBytes, 1, 2 ** 31);
-      const slackMs = finite(context.deadlineSlackMs, 0, 24 * 60 * 60 * 1000);
-      const primaryRemainingMs = finite(context.primaryRemainingMs, 0, 24 * 60 * 60 * 1000);
-      const alternateRemainingMs = finite(context.alternateRemainingMs, 0, 24 * 60 * 60 * 1000);
-      const bufferAhead = finite(context.commonBufferAheadSeconds, 0, 3600);
-      const usedBytes = finite(context.extraBytesUsed, 0, Number.MAX_SAFE_INTEGER);
-      const configuredBudget = finite(context.extraBytesBudget, 0, Number.MAX_SAFE_INTEGER);
-      const attempts = finite(context.attemptsForSegment, 0, 100);
-      const activeHedges = finite(context.activeHedges, 0, 100);
-      if (segmentBytes === null || slackMs === null || primaryRemainingMs === null || alternateRemainingMs === null
-        || bufferAhead === null || usedBytes === null || configuredBudget === null || attempts === null || activeHedges === null
-        || context.alternateApproved !== true || typeof context.alternateFailureDomain !== "string") {
-        return fallback(context, "n5.missing_or_invalid_context", at);
-      }
-      if (status === 429 || context.outcome === "rate_limited") return fallback(context, "n5.rate_limit_is_not_route_degradation", at);
-      if (NON_DEGRADATION_STATUS.has(status)) return fallback(context, "n5.http_refusal_is_not_route_degradation", at);
-      if (context.aborted === true || failureClass === "abort") return fallback(context, "n5.user_or_session_cancel", at);
-      if (context.alternateFailureDomain === String(context.primaryFailureDomain || "")) {
-        return fallback(context, "n5.same_failure_domain", at);
-      }
-      if (attempts >= MAX_PER_SEGMENT) return fallback(context, "n5.per_segment_attempt_cap", at);
-      if (activeHedges >= MAX_ACTIVE_HEDGES) return fallback(context, "n5.concurrent_hedge_cap", at);
-      if (bufferAhead > MAX_HEDGE_BUFFER_SECONDS) return fallback(context, "n5.buffer_sufficient", at);
-
-      const remainingBudget = Math.max(0, Math.min(MAX_EXTRA_BYTES - usedBytes, configuredBudget - usedBytes));
-      const budgetCanCoverSegment = segmentBytes <= remainingBudget;
-      const deadlineLikelyMissed = primaryRemainingMs > slackMs;
-      if (primaryState === "failed") {
-        if (!["timeout", "network", "http_5xx"].includes(failureClass) || context.alternateFailureDomain === "") {
-          return fallback(context, "n5.primary_failure_not_eligible", at);
-        }
-        sequence += 1;
-        return Object.freeze({
-          strategyVersion: STRATEGY_VERSION,
-          sessionGeneration,
-          decisionId: `n5-${sessionGeneration}-${sequence}`,
-          action: "serial_failover",
-          maxExtraBytes: 0,
-          reasonCodes: Object.freeze(["n5.shadow_only", "n5.primary_failed", "n5.no_parallel_duplicate_bytes"]),
-          expiryMonotonicMs: at + ttl,
-          fallback: "BASELINE_BUFFER_AWARE_HEDGE",
-          mode: "shadow"
-        });
-      }
-      if (primaryState !== "pending" || !deadlineLikelyMissed || alternateRemainingMs >= primaryRemainingMs || !budgetCanCoverSegment) {
-        return fallback(context, !budgetCanCoverSegment ? "n5.extra_bytes_budget_exhausted" : "n5.hedge_not_justified", at);
-      }
-
-      sequence += 1;
-      return Object.freeze({
-        strategyVersion: STRATEGY_VERSION,
-        sessionGeneration,
-        decisionId: `n5-${sessionGeneration}-${sequence}`,
-        action: "hedge",
-        maxExtraBytes: segmentBytes,
-        hardCaps: Object.freeze({ maxExtraBytes: MAX_EXTRA_BYTES, maxPerSegment: MAX_PER_SEGMENT, maxActiveHedges: MAX_ACTIVE_HEDGES }),
-        reasonCodes: Object.freeze(["n5.shadow_only", "n5.deadline_miss_predicted", "n5.alternate_faster", "n5.distinct_failure_domain", "n5.duplicate_bytes_budgeted"]),
-        expiryMonotonicMs: at + ttl,
-        fallback: "BASELINE_BUFFER_AWARE_HEDGE",
-        mode: "shadow"
-      });
-    }
-
-    return Object.freeze({
-      beginSession,
-      propose,
-      setEnabled(value) { active = value === true; return active; },
-      clear() { sequence = 0; },
-      limits: Object.freeze({ maxExtraBytes: MAX_EXTRA_BYTES, maxPerSegment: MAX_PER_SEGMENT, maxActiveHedges: MAX_ACTIVE_HEDGES })
-    });
-  }
-
-  return Object.freeze({ STRATEGY_VERSION, MAX_EXTRA_BYTES, MAX_PER_SEGMENT, MAX_ACTIVE_HEDGES, createHedgePolicy });
-});
-
-(function installNovaFlowPacer(root, factory) {
-  "use strict";
-  const api = factory();
-  if (typeof module === "object" && module.exports) module.exports = api;
-  if (root) root.__BTR_NOVA_FLOW_PACER__ = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function createNovaFlowPacerModule() {
-  "use strict";
-
-  const STRATEGY_VERSION = "nova-n7-flow-shadow-0.4.1";
-  const ROUTE_ID = /^route_[1-9]\d{0,2}$/;
-  const REQUEST_CLASSES = new Set(["audio", "video", "metadata"]);
-  const MAX_INFLIGHT_BYTES = 8 * 1024 * 1024;
-  const SOFT_INFLIGHT_BYTES = 4 * 1024 * 1024;
-  const MAX_INFLIGHT_REQUESTS = 64;
-  const MAX_DELAY_MS = 250;
-  const AUDIO_CRITICAL_SECONDS = 2.5;
-
-  function finite(value, min, max) {
-    return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max ? value : null;
-  }
-
-  function int(value, min, max) {
-    const number = finite(value, min, max);
-    return number === null || !Number.isSafeInteger(number) ? null : number;
-  }
-
-  function defaultClock() {
-    try { return globalThis.performance.now(); }
-    catch (_error) { return Date.now(); }
-  }
-
-  function createFlowPacer({ clock = defaultClock, enabled = false, measurementTtlMs, reservationTtlMs = 120000 } = {}) {
-    const now = typeof clock === "function" ? clock : defaultClock;
-    // Legacy reservationTtlMs is retained as a measurement-freshness setting only. It never
-    // releases ownership of a real request or frees its hard-budget reservation.
-    const measurementTtl = int(measurementTtlMs ?? reservationTtlMs, 1000, 30 * 60 * 1000) ?? 120000;
-    const reservations = new Map();
-    let generation = null;
-    let active = enabled === true;
-    let nextToken = 0;
-    let approvedRoutes = new Set();
-
-    function totalsForRoute(routeId) {
-      let bytes = 0;
-      let requests = 0;
-      for (const reservation of reservations.values()) {
-        if (reservation.routeId !== routeId) continue;
-        bytes += reservation.bytes;
-        requests += 1;
-      }
-      return { bytes, requests };
-    }
-
-    function totals() {
-      let bytes = 0;
-      for (const reservation of reservations.values()) bytes += reservation.bytes;
-      return { bytes, requests: reservations.size };
-    }
-
-    function beginSession(sessionGeneration, approvedRouteIds) {
-      const next = finite(sessionGeneration, 0, Number.MAX_SAFE_INTEGER);
-      if (next === null || !Number.isInteger(next) || !Array.isArray(approvedRouteIds)) return false;
-      const routes = new Set(approvedRouteIds.filter((id) => typeof id === "string" && ROUTE_ID.test(id)).slice(0, 16));
-      if (routes.size === 0) return false;
-      generation = next;
-      approvedRoutes = routes;
-      return true;
-    }
-
-    function registerRequest(request) {
-      const at = finite(now(), 0, Number.MAX_SAFE_INTEGER);
-      if (!active || !request || request.provenance !== "actual_request" || generation === null
-        || request.sessionGeneration !== generation) return null;
-      const routeId = typeof request.routeId === "string" ? request.routeId : "";
-      const requestClass = typeof request.requestClass === "string" ? request.requestClass : "";
-      const bytes = int(request.expectedBytes, 1, MAX_INFLIGHT_BYTES);
-      if (at === null || !ROUTE_ID.test(routeId) || !approvedRoutes.has(routeId) || !REQUEST_CLASSES.has(requestClass) || bytes === null) return null;
-      if (reservations.size >= MAX_INFLIGHT_REQUESTS) return null;
-      if (totals().bytes + bytes > MAX_INFLIGHT_BYTES) return null;
-      nextToken += 1;
-      const token = `n7-${generation}-${nextToken}`;
-      reservations.set(token, { routeId, requestClass, bytes, startedAt: at });
-      return token;
-    }
-
-    function completeRequest(token) {
-      return typeof token === "string" && reservations.delete(token);
-    }
-
-    function confirmCancellation(token) {
-      return typeof token === "string" && reservations.delete(token);
-    }
-
-    function fallback(context, reason, at = now()) {
-      const sessionGeneration = finite(context?.sessionGeneration, 0, Number.MAX_SAFE_INTEGER);
-      return Object.freeze({
-        strategyVersion: STRATEGY_VERSION,
-        sessionGeneration: sessionGeneration !== null && Number.isInteger(sessionGeneration) ? sessionGeneration : null,
-        routeId: null,
-        pacingDelayMs: 0,
-        yieldToBaseline: true,
-        inFlightBytes: 0,
-        reasonCodes: Object.freeze(["n7.shadow_only", "n7.baseline_scheduler_fallback", reason]),
-        expiryMonotonicMs: (finite(at, 0, Number.MAX_SAFE_INTEGER) ?? 0) + 1000,
-        fallback: "BASELINE_SCHEDULER",
-        mode: "shadow"
-      });
-    }
-
-    function propose(context = {}) {
-      const at = finite(now(), 0, Number.MAX_SAFE_INTEGER);
-      const sessionGeneration = finite(context.sessionGeneration, 0, Number.MAX_SAFE_INTEGER);
-      const routeId = typeof context.routeId === "string" ? context.routeId : "";
-      const requestClass = typeof context.requestClass === "string" ? context.requestClass : "";
-      const nextBytes = int(context.nextRequestBytes, 1, MAX_INFLIGHT_BYTES);
-      const deadlineSlackMs = finite(context.deadlineSlackMs, 0, 24 * 60 * 60 * 1000);
-      const commonBuffer = finite(context.commonBufferAheadSeconds, 0, 3600);
-      const audioAhead = finite(context.audioBufferAheadSeconds, 0, 3600);
-      if (!active) return fallback(context, "n7.flag_off", at);
-      if (at === null || sessionGeneration === null || !Number.isInteger(sessionGeneration) || sessionGeneration !== generation) return fallback(context, "n7.stale_generation", at);
-      if (!ROUTE_ID.test(routeId) || !approvedRoutes.has(routeId) || !REQUEST_CLASSES.has(requestClass)
-        || nextBytes === null || deadlineSlackMs === null || commonBuffer === null || audioAhead === null) {
-        return fallback(context, "n7.missing_or_invalid_context", at);
-      }
-
-      const global = totals();
-      const route = totalsForRoute(routeId);
-      const urgent = context.audioStarvation === true || (requestClass === "audio" && audioAhead <= AUDIO_CRITICAL_SECONDS)
-        || deadlineSlackMs <= 250 || commonBuffer <= AUDIO_CRITICAL_SECONDS;
-      if (urgent) {
-        return Object.freeze({
-          strategyVersion: STRATEGY_VERSION,
-          sessionGeneration,
-          routeId,
-          pacingDelayMs: 0,
-          yieldToBaseline: true,
-          inFlightBytes: route.bytes,
-          reasonCodes: Object.freeze(["n7.shadow_only", "n7.no_starvation", "n7.urgent_audio_or_deadline_bypasses_pacing"]),
-          expiryMonotonicMs: at + 1000,
-          fallback: "BASELINE_SCHEDULER",
-          mode: "shadow"
-        });
-      }
-
-      const projectedBytes = global.bytes + nextBytes;
-      const pressure = Math.max(0, projectedBytes - SOFT_INFLIGHT_BYTES);
-      const delay = Math.min(MAX_DELAY_MS, Math.max(0, Math.ceil(pressure / SOFT_INFLIGHT_BYTES * 100)));
-      return Object.freeze({
-        strategyVersion: STRATEGY_VERSION,
-        sessionGeneration,
-        routeId,
-        pacingDelayMs: delay,
-        yieldToBaseline: false,
-        inFlightBytes: route.bytes,
-        globalInFlightBytes: global.bytes,
-        inFlightRequests: global.requests,
-        hardCaps: Object.freeze({ maxInFlightBytes: MAX_INFLIGHT_BYTES, maxInFlightRequests: MAX_INFLIGHT_REQUESTS, maxDelayMs: MAX_DELAY_MS }),
-        reasonCodes: Object.freeze(delay > 0 ? ["n7.shadow_only", "n7.application_layer_pacing_suggestion"] : ["n7.shadow_only", "n7.no_pacing_pressure"]),
-        expiryMonotonicMs: at + 1000,
-        fallback: "BASELINE_SCHEDULER",
-        mode: "shadow"
-      });
-    }
-
-    function snapshot() {
-      const measuredAt = finite(now(), 0, Number.MAX_SAFE_INTEGER) ?? 0;
-      let staleMeasurementCount = 0;
-      for (const reservation of reservations.values()) {
-        if (measuredAt - reservation.startedAt >= measurementTtl) staleMeasurementCount += 1;
-      }
-      const byRoute = Object.create(null);
-      for (const routeId of approvedRoutes) byRoute[routeId] = Object.freeze(totalsForRoute(routeId));
-      for (const reservation of reservations.values()) {
-        if (!Object.hasOwn(byRoute, reservation.routeId)) byRoute[reservation.routeId] = Object.freeze(totalsForRoute(reservation.routeId));
-      }
-      return Object.freeze({
-        enabled: active,
-        sessionGeneration: generation,
-        total: Object.freeze(totals()),
-        byRoute: Object.freeze(byRoute),
-        measurementTtlMs: measurementTtl,
-        staleMeasurementCount
-      });
-    }
-
-    return Object.freeze({
-      beginSession,
-      registerRequest,
-      completeRequest,
-      confirmCancellation,
-      propose,
-      setEnabled(value) { active = value === true; return active; },
-      clear() {
-        if (reservations.size > 0) return false;
-        generation = null;
-        approvedRoutes = new Set();
-        return true;
-      },
-      limits: Object.freeze({ maxInFlightBytes: MAX_INFLIGHT_BYTES, maxInFlightRequests: MAX_INFLIGHT_REQUESTS, maxDelayMs: MAX_DELAY_MS }),
-      snapshot
-    });
-  }
-
-  return Object.freeze({ STRATEGY_VERSION, MAX_INFLIGHT_BYTES, SOFT_INFLIGHT_BYTES, MAX_INFLIGHT_REQUESTS, MAX_DELAY_MS, createFlowPacer });
-});
-
-(function installNovaVerifiedCache(root, factory) {
-  "use strict";
-  const api = factory();
-  if (typeof module === "object" && module.exports) module.exports = api;
-  if (root) root.__BTR_NOVA_VERIFIED_CACHE__ = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function createNovaVerifiedCacheModule() {
-  "use strict";
-
-  const STRATEGY_VERSION = "nova-n6-cache-0.5.0";
-  const SCHEMA_VERSION = 1;
-  const DIRECTORY_NAME = "btr-nova-cache-v1";
-  const LOCK_NAME = "btr-nova-verified-cache-v1";
-  const MAX_BUDGET_BYTES = 512 * 1024 * 1024;
-  const MAX_ENTRY_BYTES = 8 * 1024 * 1024;
-  const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
-  const MAX_ENTRIES = 256;
-  const SHA256 = /^[a-f0-9]{64}$/i;
-  const SAFE_IDENTIFIER = /^[A-Za-z0-9_.-]{1,64}$/;
-
-  function finite(value, min, max) {
-    const number = Number(value);
-    return Number.isFinite(number) && number >= min && number <= max ? number : null;
-  }
-
-  function integer(value, min, max) {
-    const number = finite(value, min, max);
-    return number !== null && Number.isInteger(number) ? number : null;
-  }
-
-  function defaultClock() {
-    return Date.now();
-  }
-
-  function toBytes(value) {
-    if (value instanceof Uint8Array) return value.slice();
-    if (value instanceof ArrayBuffer) return new Uint8Array(value.slice(0));
-    if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength));
-    return null;
-  }
-
-  function toHex(bytes) {
-    return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  }
-
-  function parseContentRange(value) {
-    if (typeof value === "string") {
-      const match = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(value.trim());
-      if (!match) return null;
-      return { start: Number(match[1]), end: Number(match[2]), total: Number(match[3]) };
-    }
-    if (!value || typeof value !== "object") return null;
-    const start = integer(value.start, 0, Number.MAX_SAFE_INTEGER);
-    const end = integer(value.end, 0, Number.MAX_SAFE_INTEGER);
-    const total = integer(value.total, 1, Number.MAX_SAFE_INTEGER);
-    return start === null || end === null || total === null ? null : { start, end, total };
-  }
-
-  function createVerifiedCache({
-    storage = globalThis.navigator?.storage,
-    locks = globalThis.navigator?.locks,
-    crypto = globalThis.crypto,
-    clock = defaultClock,
-    enabled = false,
-    maxBytes = MAX_BUDGET_BYTES,
-    ttlMs = DEFAULT_TTL_MS,
-    maxEntries = MAX_ENTRIES
-  } = {}) {
-    const now = typeof clock === "function" ? clock : defaultClock;
-    const requestedBudget = integer(maxBytes, 0, Number.MAX_SAFE_INTEGER);
-    const budget = requestedBudget === null ? 0 : Math.min(MAX_BUDGET_BYTES, requestedBudget);
-    const ttl = integer(ttlMs, 1000, 7 * DEFAULT_TTL_MS) ?? DEFAULT_TTL_MS;
-    const entryLimit = integer(maxEntries, 1, 4096) ?? MAX_ENTRIES;
-    const records = new Map();
-    const encoder = new TextEncoder();
-    let directory = null;
-    let initialized = false;
-    let available = false;
-    let active = enabled === true;
-    let cleanupBlocked = false;
-
-    function unavailable(reason) {
-      available = false;
-      initialized = false;
-      directory = null;
-      records.clear();
-      return Object.freeze({ available: false, reason, mode: "fail-open" });
-    }
-
-    async function digest(bytes) {
-      if (!crypto?.subtle?.digest) throw new Error("digest_unavailable");
-      const result = await crypto.subtle.digest("SHA-256", bytes);
-      return toHex(result);
-    }
-
-    async function exclusive(callback) {
-      if (typeof locks?.request !== "function") throw new Error("exclusive_lock_unavailable");
-      return locks.request(LOCK_NAME, { mode: "exclusive" }, callback);
-    }
-
-    function normalizeDescriptor(input) {
-      if (!input || typeof input !== "object") return null;
-      const contentIdDigest = String(input.contentIdDigest || "").toLowerCase();
-      const etagDigest = String(input.etagDigest || "").toLowerCase();
-      const representationId = String(input.representationId || "");
-      const codecKey = String(input.codecKey || "");
-      const rangeStart = integer(input.rangeStart, 0, Number.MAX_SAFE_INTEGER);
-      const rangeEnd = integer(input.rangeEnd, 0, Number.MAX_SAFE_INTEGER);
-      const totalLength = integer(input.totalLength, 1, Number.MAX_SAFE_INTEGER);
-      const cacheUntilMs = integer(input.cacheUntilMs, 1, Number.MAX_SAFE_INTEGER);
-      if (!SHA256.test(contentIdDigest) || !SHA256.test(etagDigest)
-        || !SAFE_IDENTIFIER.test(representationId) || !SAFE_IDENTIFIER.test(codecKey)
-        || rangeStart === null || rangeEnd === null || rangeEnd < rangeStart
-        || totalLength === null || rangeEnd >= totalLength || cacheUntilMs === null) return null;
-      return Object.freeze({
-        schemaVersion: SCHEMA_VERSION,
-        contentIdDigest,
-        representationId,
-        codecKey,
-        rangeStart,
-        rangeEnd,
-        totalLength,
-        etagDigest
-      });
-    }
-
-    async function keyFor(descriptor) {
-      const canonical = [
-        SCHEMA_VERSION,
-        descriptor.contentIdDigest,
-        descriptor.representationId,
-        descriptor.codecKey,
-        descriptor.rangeStart,
-        descriptor.rangeEnd,
-        descriptor.totalLength,
-        descriptor.etagDigest
-      ].join("\n");
-      return digest(encoder.encode(canonical));
-    }
-
-    function expectedNames(key) {
-      return { metaName: `meta-${key}.json`, dataName: `data-${key}.bin` };
-    }
-
-    async function writeFile(name, bytes) {
-      const handle = await directory.getFileHandle(name, { create: true });
-      const writer = await handle.createWritable({ keepExistingData: false });
-      try {
-        await writer.write(bytes);
-        await writer.close();
-      } catch (error) {
-        try { await writer.abort?.(); } catch (_ignored) {}
-        throw error;
-      }
-    }
-
-    function notFound(error) {
-      return error?.name === "NotFoundError" || error?.message === "NotFoundError";
-    }
-
-    async function removeName(name) {
-      if (!name || typeof name !== "string") return true;
-      try {
-        await directory.removeEntry(name);
-        return true;
-      } catch (error) {
-        return notFound(error);
-      }
-    }
-
-    async function storedRecordValid(record, metaName) {
-      if (!record || typeof record !== "object" || record.schemaVersion !== SCHEMA_VERSION
-        || !SHA256.test(String(record.key || "")) || metaName !== `meta-${record.key}.json`) return false;
-      const descriptor = normalizeDescriptor({
-        contentIdDigest: record.contentIdDigest,
-        etagDigest: record.etagDigest,
-        representationId: record.representationId,
-        codecKey: record.codecKey,
-        rangeStart: record.rangeStart,
-        rangeEnd: record.rangeEnd,
-        totalLength: record.totalLength,
-        cacheUntilMs: record.expiresAt
-      });
-      if (!descriptor || record.responseStatus !== 206 || record.dataName !== expectedNames(record.key).dataName
-        || record.bytes !== descriptor.rangeEnd - descriptor.rangeStart + 1
-        || record.bytes < 1 || record.bytes > MAX_ENTRY_BYTES || !SHA256.test(String(record.contentDigest || ""))) return false;
-      if (!Number.isFinite(record.expiresAt) || !Number.isFinite(record.lastAccessAt)) return false;
-      if (await keyFor(descriptor) !== record.key) return false;
-      try {
-        const handle = await directory.getFileHandle(record.dataName);
-        const file = await handle.getFile();
-        return file.size === record.bytes;
-      } catch (_error) {
-        return false;
-      }
-    }
-
-    async function deleteRecord(key, record = records.get(key)) {
-      const dataRemoved = !record?.dataName || await removeName(record.dataName);
-      const metadataRemoved = await removeName(`meta-${key}.json`);
-      if (dataRemoved) records.delete(key);
-      else if (record) records.set(key, record);
-      if (!dataRemoved || !metadataRemoved) cleanupBlocked = true;
-      return Object.freeze({ dataRemoved, metadataRemoved, complete: dataRemoved && metadataRemoved });
-    }
-
-    async function rebuildIndex() {
-      records.clear();
-      cleanupBlocked = false;
-      const pending = [];
-      for await (const [name, handle] of directory.entries()) {
-        if (!/^meta-[a-f0-9]{64}\.json$/i.test(name)) continue;
-        pending.push((async () => {
-          let record = null;
-          try {
-            const file = await handle.getFile();
-            if (file.size > 8192) throw new Error("metadata_too_large");
-            record = JSON.parse(await file.text());
-            const key = name.slice(5, -5).toLowerCase();
-            if (record.key !== key || record.expiresAt <= now() || !(await storedRecordValid(record, name))) {
-              await deleteRecord(key, record);
-              return;
-            }
-            records.set(key, record);
-          } catch (_error) {
-            const key = name.slice(5, -5).toLowerCase();
-            await deleteRecord(key, record);
-          }
-        })());
-      }
-      await Promise.all(pending);
-
-      const referenced = new Set([...records.values()].map((record) => record.dataName));
-      for await (const [name] of directory.entries()) {
-        if (/^(?:data|tmp)-[a-f0-9-]+\.(?:bin|tmp)$/i.test(name) && !referenced.has(name) && !(await removeName(name))) {
-          cleanupBlocked = true;
-        }
-      }
-      while (records.size > entryLimit || storedBytes() > budget) {
-        const oldest = [...records.entries()].sort((left, right) => left[1].lastAccessAt - right[1].lastAccessAt)[0];
-        if (!oldest) break;
-        const removed = await deleteRecord(oldest[0], oldest[1]);
-        if (!removed.dataRemoved) break;
-      }
-    }
-
-    function storedBytes() {
-      let total = 0;
-      for (const record of records.values()) total += record.bytes;
-      return total;
-    }
-
-    async function open() {
-      if (!active) return unavailable("flag_off");
-      if (budget <= 0) return unavailable("zero_cache_budget");
-      if (initialized && available) return Object.freeze({ available: true, entryCount: records.size, bytes: storedBytes(), mode: "opfs" });
-      if (typeof storage?.getDirectory !== "function") return unavailable("opfs_unavailable");
-      if (typeof locks?.request !== "function") return unavailable("exclusive_lock_unavailable");
-      if (!crypto?.subtle?.digest) return unavailable("sha256_unavailable");
-      try {
-        return await exclusive(async () => {
-          if (initialized && available) return Object.freeze({ available: true, entryCount: records.size, bytes: storedBytes(), mode: "opfs" });
-          const rootDirectory = await storage.getDirectory();
-          directory = await rootDirectory.getDirectoryHandle(DIRECTORY_NAME, { create: true });
-          await rebuildIndex();
-          initialized = true;
-          available = true;
-          return Object.freeze({ available: true, entryCount: records.size, bytes: storedBytes(), mode: "opfs" });
-        });
-      } catch (_error) {
-        return unavailable("opfs_open_failed");
-      }
-    }
-
-    async function failOpen(reason) {
-      return Object.freeze({ hit: false, stored: false, reason, fallback: "NETWORK", mode: "fail-open" });
-    }
-
-    async function pruneExpired(at = now()) {
-      for (const [key, record] of [...records]) {
-        if (record.expiresAt <= at) await deleteRecord(key, record);
-      }
-    }
-
-    async function evictFor(requiredBytes, exceptKey = "") {
-      await pruneExpired();
-      if (cleanupBlocked) return false;
-      while (records.size + (records.has(exceptKey) ? 0 : 1) > entryLimit || storedBytes() - (records.get(exceptKey)?.bytes || 0) + requiredBytes > budget) {
-        const candidates = [...records.entries()].filter(([key]) => key !== exceptKey)
-          .sort((left, right) => left[1].lastAccessAt - right[1].lastAccessAt);
-        if (!candidates.length) return false;
-        const removed = await deleteRecord(candidates[0][0], candidates[0][1]);
-        if (!removed.complete) return false;
-      }
-      return !cleanupBlocked;
-    }
-
-    async function checkOriginQuota(requiredBytes) {
-      if (typeof storage?.estimate !== "function") return true;
-      const estimate = await storage.estimate();
-      const quota = finite(estimate?.quota, 0, Number.MAX_SAFE_INTEGER);
-      const usage = finite(estimate?.usage, 0, Number.MAX_SAFE_INTEGER);
-      if (quota === null || usage === null) return false;
-      return quota - usage >= requiredBytes;
-    }
-
-    async function put(descriptorInput, payload = {}) {
-      if (!active) return failOpen("flag_off");
-      if (!(await open()).available) return failOpen("opfs_unavailable");
-      const descriptor = normalizeDescriptor(descriptorInput);
-      const bytes = toBytes(payload.bytes);
-      const contentRange = parseContentRange(payload.contentRange);
-      const requestedAt = finite(now(), 0, Number.MAX_SAFE_INTEGER);
-      const cacheUntilMs = integer(descriptorInput?.cacheUntilMs, 1, Number.MAX_SAFE_INTEGER);
-      if (!descriptor || !bytes || bytes.byteLength > MAX_ENTRY_BYTES || requestedAt === null || cacheUntilMs === null
-        || cacheUntilMs <= requestedAt || payload.provenance !== "actual_request" || payload.responseStatus !== 206 || !contentRange
-        || contentRange.start !== descriptor.rangeStart || contentRange.end !== descriptor.rangeEnd
-        || contentRange.total !== descriptor.totalLength
-        || bytes.byteLength !== descriptor.rangeEnd - descriptor.rangeStart + 1) {
-        return failOpen("range_or_metadata_validation_failed");
-      }
-      if (bytes.byteLength > budget) return failOpen("entry_expired_or_over_budget");
-
-      try {
-        return await exclusive(async () => {
-          if (!initialized || !available) return failOpen("opfs_unavailable");
-          const at = finite(now(), 0, Number.MAX_SAFE_INTEGER);
-          if (at === null || cacheUntilMs <= at) return failOpen("entry_expired_before_write");
-          const expiresAt = Math.min(cacheUntilMs, at + ttl);
-          if (expiresAt <= at) return failOpen("entry_expired_before_write");
-          await rebuildIndex();
-          if (cleanupBlocked) return failOpen("cache_cleanup_incomplete");
-          const key = await keyFor(descriptor);
-          const names = expectedNames(key);
-          const previous = records.get(key);
-          if (previous) {
-            const removed = await deleteRecord(key, previous);
-            if (!removed.complete) return failOpen("cache_cleanup_incomplete");
-          }
-          if (!(await evictFor(bytes.byteLength, key))) return failOpen(cleanupBlocked ? "cache_cleanup_incomplete" : "cache_budget_exhausted");
-          if (!(await checkOriginQuota(bytes.byteLength))) return failOpen("origin_quota_low");
-          const contentDigest = await digest(bytes);
-          const record = {
-            schemaVersion: SCHEMA_VERSION,
-            key,
-            dataName: names.dataName,
-            contentIdDigest: descriptor.contentIdDigest,
-            representationId: descriptor.representationId,
-            codecKey: descriptor.codecKey,
-            rangeStart: descriptor.rangeStart,
-            rangeEnd: descriptor.rangeEnd,
-            totalLength: descriptor.totalLength,
-            etagDigest: descriptor.etagDigest,
-            bytes: bytes.byteLength,
-            contentDigest,
-            responseStatus: 206,
-            expiresAt,
-            lastAccessAt: at
-          };
-          try {
-            await writeFile(names.dataName, bytes);
-            await writeFile(names.metaName, encoder.encode(JSON.stringify(record)));
-            records.set(key, record);
-            return Object.freeze({ stored: true, hit: false, cacheKey: key, bytes: bytes.byteLength, expiresAt, mode: "opfs" });
-          } catch (_error) {
-            const cleaned = await deleteRecord(key, record);
-            return failOpen(cleaned.complete ? "opfs_write_failed" : "opfs_write_cleanup_failed");
-          }
-        });
-      } catch (_error) {
-        unavailable("opfs_write_failed");
-        return failOpen("opfs_write_failed");
-      }
-    }
-
-    async function get(descriptorInput) {
-      if (!active) return failOpen("flag_off");
-      if (!(await open()).available) return failOpen("opfs_unavailable");
-      const descriptor = normalizeDescriptor(descriptorInput);
-      const requestedAt = finite(now(), 0, Number.MAX_SAFE_INTEGER);
-      const cacheUntilMs = integer(descriptorInput?.cacheUntilMs, 1, Number.MAX_SAFE_INTEGER);
-      if (!descriptor || requestedAt === null || cacheUntilMs === null) {
-        return failOpen("invalid_lookup_metadata");
-      }
-      try {
-        return await exclusive(async () => {
-          await rebuildIndex();
-          const at = finite(now(), 0, Number.MAX_SAFE_INTEGER);
-          if (at === null || cacheUntilMs <= at) return failOpen("lookup_expired");
-          const key = await keyFor(descriptor);
-          const record = records.get(key);
-          if (!record) return failOpen("cache_miss");
-          if (record.expiresAt <= at) {
-            await deleteRecord(key, record);
-            return failOpen("entry_expired");
-          }
-          if (record.schemaVersion !== SCHEMA_VERSION || record.responseStatus !== 206
-            || record.bytes !== descriptor.rangeEnd - descriptor.rangeStart + 1
-            || record.rangeStart !== descriptor.rangeStart || record.rangeEnd !== descriptor.rangeEnd
-            || record.totalLength !== descriptor.totalLength || record.etagDigest !== descriptor.etagDigest) {
-            await deleteRecord(key, record);
-            return failOpen("stored_metadata_mismatch");
-          }
-          if (record.expiresAt > Math.min(cacheUntilMs, at + ttl)) return failOpen("entry_ttl_exceeds_lookup");
-          let bytes;
-          try {
-            const handle = await directory.getFileHandle(record.dataName);
-            const file = await handle.getFile();
-            if (file.size !== record.bytes) throw new Error("length_mismatch");
-            bytes = new Uint8Array(await file.arrayBuffer());
-          } catch (_error) {
-            await deleteRecord(key, record);
-            return failOpen("stored_block_unavailable");
-          }
-          const actualDigest = await digest(bytes);
-          if (actualDigest !== record.contentDigest) {
-            await deleteRecord(key, record);
-            return failOpen("integrity_mismatch");
-          }
-          const verifiedAt = finite(now(), 0, Number.MAX_SAFE_INTEGER);
-          if (verifiedAt === null || record.expiresAt <= verifiedAt || cacheUntilMs <= verifiedAt) {
-            await deleteRecord(key, record);
-            return failOpen("entry_expired_during_read");
-          }
-          if (record.expiresAt > Math.min(cacheUntilMs, verifiedAt + ttl)) return failOpen("entry_ttl_exceeds_lookup");
-          record.lastAccessAt = verifiedAt;
-          try { await writeFile(expectedNames(key).metaName, encoder.encode(JSON.stringify(record))); }
-          catch (_error) { /* A verified hit remains safe if its LRU refresh cannot be saved. */ }
-          return Object.freeze({
-            hit: true,
-            stored: false,
-            bytes,
-            contentDigest: record.contentDigest,
-            contentRange: Object.freeze({ start: record.rangeStart, end: record.rangeEnd, total: record.totalLength }),
-            expiresAt: record.expiresAt,
-            fallback: null,
-            mode: "opfs"
-          });
-        });
-      } catch (_error) {
-        unavailable("opfs_read_failed");
-        return failOpen("opfs_read_failed");
-      }
-    }
-
-    async function clear() {
-      if (typeof storage?.getDirectory !== "function") return Object.freeze({ cleared: false, reason: "opfs_unavailable" });
-      if (typeof locks?.request !== "function") return Object.freeze({ cleared: false, reason: "exclusive_lock_unavailable" });
-      try {
-        return await exclusive(async () => {
-          const rootDirectory = await storage.getDirectory();
-          try {
-            directory = await rootDirectory.getDirectoryHandle(DIRECTORY_NAME);
-          } catch (error) {
-            if (error?.name !== "NotFoundError" && error?.message !== "NotFoundError") throw error;
-            records.clear();
-            initialized = false;
-            available = false;
-            directory = null;
-            return Object.freeze({ cleared: true, entryCount: 0, bytes: 0 });
-          }
-          let removed = 0;
-          let removeFailed = false;
-          for await (const [name] of directory.entries()) {
-            try {
-              await directory.removeEntry(name);
-              removed += 1;
-            } catch (_error) {
-              removeFailed = true;
-            }
-          }
-          let remaining = 0;
-          for await (const _entry of directory.entries()) remaining += 1;
-          records.clear();
-          initialized = false;
-          available = false;
-          directory = null;
-          if (removeFailed || remaining > 0) {
-            active = false;
-            return Object.freeze({ cleared: false, reason: "opfs_clear_partial", removedEntries: removed, remainingEntries: remaining });
-          }
-          return Object.freeze({ cleared: true, removedEntries: removed, entryCount: 0, bytes: 0 });
-        });
-      } catch (_error) {
-        unavailable("opfs_clear_failed");
-        return Object.freeze({ cleared: false, reason: "opfs_clear_failed" });
-      }
-    }
-
-    function snapshot() {
-      return Object.freeze({
-        enabled: active,
-        available,
-        initialized,
-        entryCount: records.size,
-        bytes: storedBytes(),
-        budgetBytes: budget,
-        maxEntryBytes: MAX_ENTRY_BYTES,
-        strategyVersion: STRATEGY_VERSION,
-        writeBlocked: cleanupBlocked
-      });
-    }
-
-    return Object.freeze({
-      open,
-      put,
-      get,
-      clear,
-      setEnabled(value) { active = value === true; return active; },
-      snapshot,
-      limits: Object.freeze({ maxBudgetBytes: MAX_BUDGET_BYTES, maxEntryBytes: MAX_ENTRY_BYTES, maxEntries: entryLimit, ttlMs: ttl })
-    });
-  }
-
-  return Object.freeze({ STRATEGY_VERSION, SCHEMA_VERSION, DIRECTORY_NAME, MAX_BUDGET_BYTES, MAX_ENTRY_BYTES, createVerifiedCache });
-});
-
-
-let __btrNovaTransportBridge = null;
+/* src/nova/page-bootstrap.js */
+// Tells NOVA about each download attempt. The observer stays in the page code's own scope: it
+// is handed to the page bridge below and never put on the page's global object.
+var __btrNovaTransportBridge = null;
 ;(() => {
   const api = globalThis.__BTR_NOVA_TRANSPORT_OBSERVER__;
   if (!api) return;
@@ -6037,11 +4220,7 @@ let __btrNovaTransportBridge = null;
   } catch (_error) {}
 })();
 
-
 /* NOVA page-realm session and bounded manager bridge */
-// What BTR's settings panel reads to show the takeover switch. In the bundle this is inside
-// pageCode(), so it is local to the page code, not a property of the page's window.
-var __btrNovaPanelView = null;
 ;(() => {
   const adapter = globalThis.__BTR_NOVA_LEGACY_ADAPTER__;
   if (!adapter || typeof adapter.installPageBridge !== "function") return;
@@ -6050,8 +4229,7 @@ var __btrNovaPanelView = null;
   const commandKey = injectedKey !== unreplaced ? injectedKey
     : typeof __btrNovaCommandKey === "string" ? __btrNovaCommandKey : unreplaced;
   const transportBridge = typeof __btrNovaTransportBridge !== "undefined" ? __btrNovaTransportBridge : null;
-  const panelView = (view) => { __btrNovaPanelView = view; };
-  try { adapter.installPageBridge({ root: globalThis, document: globalThis.document, transportBridge, commandKey, panelView }); }
+  try { adapter.installPageBridge({ root: globalThis, document: globalThis.document, transportBridge, commandKey }); }
   catch (_error) {}
 })();
 
@@ -6069,7 +4247,6 @@ var __btrNovaPanelView = null;
 function createRegionControl(options = {}) {
   const root = options.root || globalThis;
   const CHANNEL = "__BTR_REGION_CONTROL_V1__";
-  const STATS_CHANNEL = "__BILI_RANGE_ACCELERATOR_V1__";
   const MODES = ["off", "hkmt", "mainland"];
   const HEALTH = new Set(["off", "unverified", "healthy", "degraded", "unavailable"]);
   const OWNERSHIP = new Set(["owned", "released", "conflict", "lost", "unknown"]);
@@ -6086,6 +4263,8 @@ function createRegionControl(options = {}) {
   let generation = 0;
   let refreshId = 0;
   let reported = "";
+  // A report the Companion turned down is not repeated before this time.
+  let reportAfter = 0;
   let reloading = false;
 
   function active(mode) {
@@ -6095,12 +4274,16 @@ function createRegionControl(options = {}) {
 
   async function report(health) {
     const mode = status?.regionMode;
-    if (!active(mode) || reported === health || !["healthy", "degraded"].includes(health)) return;
+    if (!active(mode) || reported === health || Date.now() < reportAfter || !["healthy", "degraded"].includes(health)) return;
     const token = generation;
     reported = health;
     const answer = await request("health", mode, health);
     if (token !== generation || reported !== health || !active(mode)) return;
-    if (!answer || answer.regionMode !== mode) { reported = ""; return; }
+    if (!answer || answer.regionMode !== mode) {
+      reported = "";
+      reportAfter = Date.now() + 30000;
+      return;
+    }
     status = answer;
     notify();
   }
@@ -6110,7 +4293,11 @@ function createRegionControl(options = {}) {
       regionMode: MODES.includes(input?.regionMode) ? input.regionMode : "off",
       availability: input?.availability === true,
       health: HEALTH.has(input?.health) ? input.health : "unavailable",
-      controlOwnership: OWNERSHIP.has(input?.controlOwnership) ? input.controlOwnership : "unknown"
+      controlOwnership: OWNERSHIP.has(input?.controlOwnership) ? input.controlOwnership : "unknown",
+      // From here on, unknown to a Companion before 2026.12.25.
+      reason: typeof input?.reason === "string" ? input.reason : "",
+      retryAfterMs: Math.min(120000, Math.max(0, Number(input?.retryAfterMs) || 0)),
+      direct: input?.direct === true
     });
   }
 
@@ -6148,14 +4335,9 @@ function createRegionControl(options = {}) {
       if (!answer) return;
       pending.delete(data.requestId);
       answer(normalize(data.status));
-      return;
     }
-    // For episodes, only advancing media time confirms playback. A native core
-    // can report ready before it has shown the first frame.
-    if (data?.channel === STATS_CHANNEL && data.type === "stats" && data.payload?.playerState === "ready"
-      && !/\/bangumi\/play\//i.test(root.location.pathname)) {
-      report("healthy");
-    }
+    // Whether the route works is reported by playback-start.js, from an episode whose picture
+    // advances. An ordinary video says nothing about it: it plays without any region.
   });
 
   async function refresh() {
@@ -6176,6 +4358,7 @@ function createRegionControl(options = {}) {
     generation++;
     refreshId++;
     reported = "";
+    reportAfter = 0;
     const before = status?.regionMode || "off";
     choosing = mode;
     note = "";
@@ -6197,7 +4380,7 @@ function createRegionControl(options = {}) {
       && answer.controlOwnership === (mode === "off" ? "released" : "owned");
     if (!applied) {
       note = answer.controlOwnership === "conflict"
-        ? "另一個擴充功能或管理政策控制著瀏覽器的代理設定，無法切換。"
+        ? `無法切換到${NAMES[mode]}：另一個擴充功能或管理政策控制著瀏覽器的代理設定。`
         : `無法切換到${NAMES[mode]}。`;
       notify();
       return false;
@@ -6211,19 +4394,37 @@ function createRegionControl(options = {}) {
     return true;
   }
 
-  const HEALTH_NAMES = { off: "關閉", unverified: "尚未驗證", healthy: "正常", degraded: "不穩定，暫時退避", unavailable: "無法使用" };
+  const HEALTH_NAMES = { off: "關閉", unverified: "尚未驗證", healthy: "正常", degraded: "不穩定", unavailable: "無法使用" };
+  const REASONS = {
+    proxy_control_conflict: "另一個擴充功能或管理政策控制著瀏覽器的代理設定。",
+    proxy_ownership_lost: "代理設定已被其他擴充功能接管。",
+    proxy_value_not_owned: "瀏覽器裡的代理設定不是 Companion 目前的規則，請在擴充功能頁面重新載入 Companion。",
+    proxy_ownership_unverified: "瀏覽器沒有採用 Companion 的代理設定。",
+    proxy_configuration_failed: "瀏覽器拒絕了代理設定。"
+  };
 
   function describe() {
     if (choosing) return `正在切換到${NAMES[choosing]}…`;
     if (!status) return "";
     const lines = [];
     if (status.regionMode === "off") {
-      lines.push(status.controlOwnership === "lost" ? "關閉 · 代理設定已被其他擴充功能接管" : "關閉 · B 站連線不經過代理");
+      lines.push(status.reason === "proxy_value_not_owned" ? `關閉 · ${REASONS.proxy_value_not_owned}`
+        : status.controlOwnership === "lost" ? "關閉 · 代理設定已被其他擴充功能接管"
+        : status.controlOwnership === "conflict" ? "關閉 · 另一個擴充功能或管理政策控制著代理設定"
+        : "關閉 · B 站連線不經過地區代理");
+      if (status.availability !== true && REASONS[status.reason] && !["lost", "conflict"].includes(status.controlOwnership)) lines.push(REASONS[status.reason]);
     } else if (status.availability) {
-      lines.push(`${NAMES[status.regionMode]} · 代理已接管 · 路由：${HEALTH_NAMES[status.health] || "尚未驗證"}`);
-      lines.push("www／api.bilibili.com 的連線經過第三方代理。");
+      const name = NAMES[status.regionMode];
+      if (status.direct || status.health === "degraded") {
+        lines.push(`${name} · 代理已設定 · 路由：${HEALTH_NAMES[status.health] || "尚未驗證"}`);
+        lines.push("代理目前連不上，連到 B 站的連線可能是直連，地區解鎖不一定有效。");
+      } else {
+        lines.push(`${name} · 代理已接管 · 路由：${HEALTH_NAMES[status.health] || "尚未驗證"}`);
+        lines.push("www／api.bilibili.com 的連線經過第三方代理。");
+      }
     } else {
       lines.push(`${NAMES[status.regionMode]} · 無法使用（${HEALTH_NAMES[status.health] || "無法使用"}）`);
+      if (REASONS[status.reason]) lines.push(REASONS[status.reason]);
     }
     if (note) lines.push(note);
     return lines.join("\n");
@@ -6252,7 +4453,7 @@ function createRegionControl(options = {}) {
 
 if (typeof module === "object" && module && "exports" in module) module.exports = { createRegionControl };
 
-
+/* src/region/region-bootstrap.js */
 /* Region unlock control: talks to the optional Region Companion, on www.bilibili.com only */
 var __btrRegionControl = null;
 ;(() => {
@@ -9137,7 +7338,7 @@ var __btrRegionControl = null;
 
   // bridge.js DEFAULTS, the stored settings before anything is changed: Settings marks every
   // value that differs with *. dev/diagnostic-report-test.js checks that the two stay equal.
-  const DEFAULTS = Object.freeze({ enabled: true, liveEnabled: false, episodeEnabled: true, blockInternational: false, bufferAheadSeconds: 45, secondaryBuffer: false, audioAcceleration: true, smoothQualitySwitch: true, autoQualityMax: 0, theme: "auto", concurrency: 8, autoConcurrency: true, takeover: "full", mode: "mainland", customHosts: Object.freeze([]), floatingButton: true, floatingButtonLeft: null, floatingButtonTop: null, guideDone: false });
+  const DEFAULTS = Object.freeze({ enabled: true, liveEnabled: false, episodeEnabled: true, startFromZero: false, blockInternational: false, bufferAheadSeconds: 45, secondaryBuffer: false, audioAcceleration: true, smoothQualitySwitch: true, autoQualityMax: 0, theme: "auto", concurrency: 8, autoConcurrency: true, takeover: "full", mode: "mainland", customHosts: Object.freeze([]), floatingButton: true, floatingButtonLeft: null, floatingButtonTop: null, guideDone: false });
 
   // English names of Bilibili's quality ids; the player's own labels are Chinese (1080P 60帧).
   const QUALITY_LABELS = Object.freeze({ 127: "8K", 126: "Dolby Vision", 125: "HDR", 120: "4K", 116: "1080P60", 112: "1080P+", 80: "1080P", 74: "720P60", 64: "720P", 32: "480P", 16: "360P", 6: "240P" });
@@ -9160,6 +7361,7 @@ var __btrRegionControl = null;
     [/播放器任务已取消/g, "player task cancelled"],
     [/播放任务已取消/g, "session cancelled"],
     [/播放清单请求已取消/g, "playlist request cancelled"],
+    [/播放清单请求超时/g, "playlist request timed out"],
     [/已经跳到新的位置/g, "seeked elsewhere"],
     [/播放内核发生错误/g, "player core failed"],
     [/B ?站原生播放器正在切换媒体源/g, "Bilibili's player is switching sources"],
@@ -9626,6 +7828,10 @@ var __btrRegionControl = null;
     const viewport = text(env?.viewport);
     return pairs([
       ["btr", btr ? `${word(btr.version)} ${word(btr.channel)} (${word(btr.host)})` : "n/a"],
+      ["nova", word(btr?.nova)],
+      ["engine used", word(c.video?.actualTakeover)],
+      // The mode's name; "none" without a Region Companion.
+      ["region", btr ? ["off", "hkmt", "mainland"].includes(btr.region) ? btr.region : "none" : "n/a"],
       ["other build", btr ? other ? `${other} (enabled, not running)` : "none" : "n/a"],
       ["manager", btr ? manager || (btr.host === "desktop" ? "none" : "n/a") : "n/a"],
       ["browser", sentence(env?.userAgent, 400) || "n/a"],
@@ -9680,6 +7886,7 @@ var __btrRegionControl = null;
       ["smooth switching", flag("smoothQualitySwitch")],
       ["auto quality limit", !s || num(s.autoQualityMax) === null ? "n/a" : mark(s.autoQualityMax ? QUALITY_LABELS[s.autoQualityMax] || count(s.autoQualityMax) : "none", "autoQualityMax")],
       ["episodes", flag("episodeEnabled")],
+      ["start from zero", flag("startFromZero")],
       ["live", flag("liveEnabled")],
       ["block international", flag("blockInternational")]
     ]);
@@ -10007,10 +8214,9 @@ var __btrRegionControl = null;
   const hostApp = root.__BTR_PANEL_HOST__;
 
   const CHANNEL = "__BILI_RANGE_ACCELERATOR_V1__";
-  // Which script this is: the released one, or the Canary built from main.
-  const SCRIPT_CHANNEL = "stable" === "canary" ? "canary" : "stable";
-  const CHANNEL_NAMES = { stable: "正式版", canary: "Canary" };
-  // Set by the other of the two scripts when both are switched on (see loader.js).
+  const SCRIPT_CHANNEL = "nova";
+  const CHANNEL_NAMES = { stable: "原版 BTR", canary: "原版 BTR Canary", nova: "NOVA" };
+  // Set by a plain BTR script when it is switched on beside this one (see loader.js).
   const otherScript = () => document.documentElement?.getAttribute("data-btr-also-running") || "";
   const HOST_ID = "__bilibili_thread_ripper_settings__";
   const DIALOG_ID = "__bilibili_thread_ripper_settings_dialog__";
@@ -10033,7 +8239,8 @@ var __btrRegionControl = null;
   };
   const MAX_CUSTOM_HOSTS = 32;
   const HOST_GROUPS = [["大陆节点", cdn.MAINLAND_HOSTS], ["海外节点", cdn.OVERSEAS_HOSTS]];
-  const PROJECT_URL = "https://github.com/MrTangLuyao/Bilibili-thread-ripper";
+  const PROJECT_URL = "https://github.com/Natsuyume0124/bilibili-thread-ripper-nova";
+  const UPSTREAM_URL = "https://github.com/MrTangLuyao/Bilibili-thread-ripper";
   // GitHub's mark.
   const GITHUB_ICON = `<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path></svg>`;
   // The script's own icon, icons/icon-128.png (dev/userscript-test.js checks the two stay the same).
@@ -10112,9 +8319,10 @@ var __btrRegionControl = null;
         <div class="title">
           <div class="name">
             <h1>线程撕裂者</h1>
-            <span class="version">v0.8.3-experimental · BTR 2026.12.9.1${SCRIPT_CHANNEL === "canary" ? '<b class="canary">Canary</b>' : ""}</span>
+            <span class="version">v0.9.0-experimental · BTR 2026.12.9.1</span>
           </div>
-          <a id="github-link" class="github-link" href="${PROJECT_URL}" target="_blank" rel="noopener noreferrer" title="在 GitHub 上查看项目" aria-label="在 GitHub 上查看项目">${GITHUB_ICON}</a>
+          <a id="github-link" class="github-link" href="${PROJECT_URL}" target="_blank" rel="noopener noreferrer" title="在 GitHub 上查看 NOVA" aria-label="在 GitHub 上查看 NOVA">${GITHUB_ICON}</a>
+          <a id="upstream-link" class="upstream-link" href="${UPSTREAM_URL}" target="_blank" rel="noopener noreferrer" title="NOVA 改自 MrTangLuyao 的 Bilibili 线程撕裂者">原版</a>
           <button id="theme" class="theme-toggle" type="button" data-value="auto">${THEME_ICONS}</button>
         </div>
         <label class="switch" title="启用或停用">
@@ -10145,18 +8353,6 @@ var __btrRegionControl = null;
           <h2 class="block-title">播放起點</h2>
           <section class="list" aria-label="播放起點">
             ${switchRow("每支影片從頭播放", "nova-start-zero", "從下一支影片或下一集起，忽略上次觀看進度。手動拖曳和切換畫質不受影響。")}
-          </section>
-        </div>
-        <div class="block" id="nova-takeover-block" data-needs-enabled>
-          <h2 class="block-title">NOVA（實驗）</h2>
-          <section class="list" aria-label="NOVA（實驗）">
-                <div class="row">
-                  <div class="row-line">
-                    <span class="row-title"><span class="row-name">NOVA 接管</span></span>
-                    <span class="switch"><input id="nova-takeover" type="checkbox" aria-label="NOVA 接管（實驗）"><span></span></span>
-                  </div>
-                  <p id="nova-takeover-status" style="margin:6px 0 0;color:var(--subtle);font-size:12px;line-height:1.5"></p>
-                </div>
           </section>
         </div>
         <div class="block" id="region-block" data-needs-enabled style="display:none">
@@ -10288,7 +8484,6 @@ var __btrRegionControl = null;
     h1 { margin: 0; font-size: 17px; letter-spacing: .2px; }
     .name { display: grid; gap: 2px; min-width: 0; }
     .version { color: var(--muted); font-size: 11px; line-height: 1.2; font-variant-numeric: tabular-nums; }
-    .version .canary { margin-left: 6px; padding: 0 5px; border-radius: 4px; background: #f5b301; color: #1d1d1f; font-size: 10px; font-weight: 700; }
     /* With the master switch off the panel says so, and what only works with BTR on fades out
        and cannot be used: not 调试 (the diagnostic copy) or the floating button,
        which still apply. */
@@ -10298,6 +8493,9 @@ var __btrRegionControl = null;
     .also-running { margin: -10px 0 14px; padding: 8px 10px; border-radius: 8px; background: rgba(245, 179, 1, .16); color: var(--text); font-size: 12px; line-height: 1.55; }
     .title { display: flex; align-items: center; gap: 8px; min-width: 0; }
     .github-link, .theme-toggle { display: grid; flex: none; place-items: center; width: 26px; height: 26px; border-radius: 6px; color: var(--muted); transition: color 160ms ease, background 160ms ease; }
+    .upstream-link { flex: none; color: var(--muted); font-size: 11px; text-decoration: none; }
+    .upstream-link:hover { color: var(--text); text-decoration: underline; }
+    .upstream-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     .github-link:hover, .theme-toggle:hover { color: var(--text); background: var(--hover); }
     .github-link:focus-visible, .theme-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     .github-link svg, .theme-toggle svg { width: 18px; height: 18px; }
@@ -10479,6 +8677,8 @@ var __btrRegionControl = null;
   // localStorage (#26). It is now in the stored settings (the script manager's, shared by all
   // subdomains), with a cookie on .bilibili.com for when those fall back to localStorage. Both
   // reach every subdomain, so 恢复默认设置 can take the record back everywhere.
+  // Every request to Bilibili carries such a cookie, so where the manager keeps the settings
+  // none is written, and one an earlier version left is cleared once they hold its answer.
   // The desktop client is one site, and it brings its cookies back by itself each time it
   // starts: there a cookie has nothing to do and could not be cleared.
   const GUIDE_COOKIE = "BTR.guideDone";
@@ -10488,10 +8688,20 @@ var __btrRegionControl = null;
   }
   function guideMarked() {
     if (hostApp) return false;
+    if (answeredHere) return true;
     try { return document.cookie.split("; ").includes(`${GUIDE_COOKIE}=1`); } catch (_error) { return false; }
   }
-  const markGuide = () => writeGuideCookie("1", 315360000);
-  const forgetGuide = () => writeGuideCookie("", 0);
+  const managerKeepsSettings = document.documentElement?.hasAttribute("data-btr-userscript-storage") === true;
+  // Answered on this page, until the manager's settings say so too.
+  let answeredHere = false;
+  const markGuide = () => {
+    if (managerKeepsSettings) answeredHere = true;
+    else writeGuideCookie("1", 315360000);
+  };
+  const forgetGuide = () => {
+    answeredHere = false;
+    writeGuideCookie("", 0);
+  };
 
   let current = null;
   // bridge.js sends the stored settings when they load or change, and the page its stats.
@@ -10538,6 +8748,8 @@ var __btrRegionControl = null;
       now: performance.now(),
       btr: read("btr", () => ({
         version: "2026.12.9.1",
+        nova: "0.9.0-experimental",
+        region: typeof __btrRegionControl !== "undefined" && __btrRegionControl?.connected() ? __btrRegionControl.mode() : "",
         channel: SCRIPT_CHANNEL,
         otherBuild: ["stable", "canary"].includes(otherScript()) ? otherScript() : "",
         scriptManager: document.documentElement?.getAttribute("data-btr-userscript-manager") || "",
@@ -10644,30 +8856,6 @@ var __btrRegionControl = null;
     panel.querySelector(".safari-note").hidden = !/apple/i.test(navigator.vendor || "");
 
     const $ = (id) => shadow.getElementById(id);
-    // NOVA: show the takeover switch's state; the manager handles the click itself.
-    {
-      const novaSwitch = $("nova-takeover");
-      const novaStatus = $("nova-takeover-status");
-      const novaView = typeof __btrNovaPanelView !== "undefined" ? __btrNovaPanelView : null;
-      if (novaSwitch && novaStatus) {
-        if (!novaView) {
-          $("nova-takeover-block").style.display = "none";
-        } else {
-          const showNova = () => {
-            try {
-              novaSwitch.checked = novaView.isOn();
-              novaStatus.textContent = novaView.describe();
-            } catch (_error) {}
-          };
-          showNova();
-          novaSwitch.addEventListener("click", () => setTimeout(showNova, 0));
-          const novaTimer = setInterval(() => {
-            if (!novaSwitch.isConnected) clearInterval(novaTimer);
-            else showNova();
-          }, 1000);
-        }
-      }
-    }
     // Region unlock: shown only once the optional Region Companion has answered on this page.
     {
       const regionBlock = $("region-block");
@@ -10695,11 +8883,11 @@ var __btrRegionControl = null;
         }, 2000);
       }
     }
-    // The released script and the Canary are both switched on: only this one runs.
+    // A plain BTR script is switched on as well: only this one runs.
     const other = otherScript();
     if (other) {
       const alsoRunning = $("also-running");
-      alsoRunning.textContent = `正式版和 Canary 同时启用了。现在生效的是${CHANNEL_NAMES[SCRIPT_CHANNEL]}，${CHANNEL_NAMES[other] || other}没有运行。请在脚本管理器里只启用一个。`;
+      alsoRunning.textContent = `${CHANNEL_NAMES[SCRIPT_CHANNEL]} 和${CHANNEL_NAMES[other] || other} 同时启用了。现在生效的是 ${CHANNEL_NAMES[SCRIPT_CHANNEL]}，${CHANNEL_NAMES[other] || other} 没有运行。请在脚本管理器里只启用一个。`;
       alsoRunning.hidden = false;
     }
     for (const selector of hostApp?.hide || []) {
@@ -11326,7 +9514,8 @@ var __btrRegionControl = null;
       topRatio = ratio(settings?.floatingButtonTop);
       if (settings?.guideDone === true) {
         guideAnswered = true;
-        markGuide();
+        if (!managerKeepsSettings) markGuide();
+        else if (guideMarked()) forgetGuide();
         hideGuide();
       } else if (guideMarked()) {
         // Answered on another subdomain or before the stored settings could take it.
@@ -11732,6 +9921,14 @@ var __btrRegionControl = null;
   let autoRetakeRoute = "";
   let autoRetakeCount = 0;
   let autoRetakeAt = 0;
+  // The route whose playback here failed for good, in case the network was the reason: the
+  // video is taken over again once it is back. failedRoute alone does not say that, since it
+  // also stands for episodes that can never be taken over.
+  let networkFailureRoute = "";
+  let onlineRetakeAt = -Infinity;
+  const ONLINE_RETAKE_GAP_MS = 30000;
+  // Since when a route has been waiting for Bilibili's player to appear.
+  let containerWait = { route: "", at: 0 };
   let transferSequence = 1;
   const transfers = new Map();
   // Every download since the page loaded, for the diagnostic copy: per kind, why the cancelled
@@ -11876,8 +10073,11 @@ var __btrRegionControl = null;
 
   // A failed download used to leave the video on Bilibili's own connection until the page
   // changed. Most such failures are one slow CDN reply, so the takeover is tried again a few
-  // times with a growing pause.
-  function scheduleAutoRetake(route) {
+  // times with a growing pause. Without a network none of them is spent: the online event
+  // starts them again.
+  const offline = () => root.navigator?.onLine === false;
+  function scheduleAutoRetake(route, notBefore = 0) {
+    if (offline()) return;
     const now = Date.now();
     if (autoRetakeRoute !== route || now - autoRetakeAt > 120000) {
       autoRetakeRoute = route;
@@ -11890,11 +10090,22 @@ var __btrRegionControl = null;
     clearTimeout(autoRetakeTimer);
     autoRetakeTimer = setTimeout(() => {
       autoRetakeTimer = null;
-      if (!settings.enabled || player || failedRoute !== route || routeIdentity()?.key !== route) return;
+      if (offline() || !settings.enabled || player || failedRoute !== route || routeIdentity()?.key !== route) return;
       remember("retake", `attempt ${attempt}`, "warn");
       failedRoute = "";
       restartPlayer(true);
-    }, 4000 * (2 ** (attempt - 1)));
+    }, Math.max(4000 * (2 ** (attempt - 1)), notBefore - now));
+  }
+
+  function retakeOnline() {
+    if (player || !settings.enabled || !networkFailureRoute || autoRetakeTimer
+      || failedRoute !== networkFailureRoute || routeIdentity()?.key !== networkFailureRoute) return;
+    remember("network is back", "", "debug");
+    autoRetakeCount = 0;
+    // A connection that comes and goes must not start the video over every few seconds.
+    const notBefore = onlineRetakeAt + ONLINE_RETAKE_GAP_MS;
+    onlineRetakeAt = Math.max(Date.now(), notBefore);
+    scheduleAutoRetake(networkFailureRoute, notBefore);
   }
 
   function transferSpeed(item, now) {
@@ -13459,6 +11670,7 @@ var __btrRegionControl = null;
       clearTakeoverFailure();
       stats.lastError = "";
     }
+    if (networkFailureRoute !== route) networkFailureRoute = "";
     if (!player && failedRoute === route) return;
     if (player && playerRoute === route && playerContainer?.isConnected && player.video?.isConnected) return;
     if (startingRoute === route) return;
@@ -13480,10 +11692,13 @@ var __btrRegionControl = null;
     } else {
       nativeCoreWait = null;
     }
-    if (!container) {
+    if (container) containerWait = { route: "", at: 0 };
+    else {
       stats.playerState = stats.takeoverError?.route === route ? "error" : "waiting";
       schedulePublish();
-      restartTimer = setTimeout(startPlayer, 350);
+      // Usually it appears within moments, and every wait here is a wait for the video.
+      if (containerWait.route !== route) containerWait = { route, at: Date.now() };
+      restartTimer = setTimeout(startPlayer, Date.now() - containerWait.at < 5000 ? 100 : 350);
       return;
     }
     // Where the compatibility mode cannot hold Bilibili's core, an episode is left to
@@ -13514,8 +11729,12 @@ var __btrRegionControl = null;
       routeRequestController?.abort();
       const controller = new AbortController();
       routeRequestController = controller;
-      const novaManifestTimer = novaMainland
-        ? setTimeout(() => controller.abort(new DOMException("番劇播放清單逾時", "TimeoutError")), playinfoRetry.route === route ? 9000 : 4800) : null;
+      // An answer that never comes must not keep the video from being taken over. The time is
+      // for two requests in a row, long enough for a slow route that works. A mainland episode
+      // gets less, so that both its tries end before playback-start.js reloads the page.
+      const retrying = playinfoRetry.route === route;
+      const manifestTimer = setTimeout(() => controller.abort(new DOMException("播放清单请求超时", "TimeoutError")),
+        novaMainland ? (retrying ? 9000 : 4800) : retrying ? 20000 : 12000);
       stats.playerState = "waiting";
       schedulePublish();
       try {
@@ -13531,7 +11750,7 @@ var __btrRegionControl = null;
         }
         return;
       } finally {
-        clearTimeout(novaManifestTimer);
+        clearTimeout(manifestTimer);
         if (routeRequestController === controller && startingRoute === route) startingRoute = "";
         if (routeRequestController === controller) routeRequestController = null;
       }
@@ -13637,6 +11856,7 @@ var __btrRegionControl = null;
           if (lifecycle !== playerLifecycle) return;
           remember("playback failed", error?.message || error, "error");
           failedRoute = route;
+          networkFailureRoute = route;
           recordTakeoverFailure(route, "mse", error, true);
           setTimeout(() => {
             if (lifecycle === playerLifecycle && player && playerRoute === route && stats.playerState === "error") {
@@ -13654,6 +11874,7 @@ var __btrRegionControl = null;
         return;
       }
       player = nextPlayer;
+      networkFailureRoute = "";
       remember("took over", `${route}${nextPlayer.nativeTransport ? " (compat)" : ""}`);
       stats.architecture = nextPlayer.nativeTransport ? "native-player-range-transport" : FULL_ARCHITECTURE;
       playerRoute = route;
@@ -13680,7 +11901,9 @@ var __btrRegionControl = null;
   function restartPlayer(force = false) {
     clearTimeout(restartTimer);
     const identity = routeIdentity();
-    if (!force && identity?.epId && startingRoute === identity.key && __btrRegionControl?.active("mainland")) return;
+    // Bilibili rewrites the address several times while its page loads. The video it names is
+    // the one already being asked for, so that request goes on.
+    if (!force && startingRoute && identity?.key === startingRoute) return;
     if (!force && player && identity?.key === playerRoute && playerContainer?.isConnected && player.video?.isConnected) return;
     routeGeneration += 1;
     routeRequestController?.abort();
@@ -13711,7 +11934,11 @@ var __btrRegionControl = null;
       // 剧集加速 only matters on an episode page; elsewhere the video playing is left alone.
       const episodeSwitched = previous.episodeEnabled !== settings.episodeEnabled && Boolean(routeIdentity()?.epId);
       if (!settings.enabled || (episodeSwitched && settings.episodeEnabled === false)) {
-        if (routeIdentity()?.epId) { routeGeneration++; routeRequestController?.abort(); startingRoute = ""; }
+        routeGeneration += 1;
+        routeRequestController?.abort();
+        routeRequestController = null;
+        startingRoute = "";
+        networkFailureRoute = "";
         clearTakeoverFailure();
         stats.lastError = "";
         stopPlayer(true);
@@ -13768,6 +11995,7 @@ var __btrRegionControl = null;
     trustedPodVideoKey = "";
     restartPlayer(false);
   });
+  root.addEventListener("online", retakeOnline);
   document.addEventListener("click", preparePodSwitch, true);
   document.addEventListener("click", watchQualityMenu, true);
   const settingsObserver = new MutationObserver(scheduleSettingsMenuSync);
@@ -13817,7 +12045,7 @@ var __btrRegionControl = null;
         } catch (_error) {}
         // Playback state and node names only: no download address or account data.
         return JSON.stringify({
-          version: stats.version, channel: "stable" === "canary" ? "canary" : "stable", scriptManager: document.documentElement?.getAttribute("data-btr-userscript-manager") || "", at: Math.round(performance.now()), settings: { takeover: settings.takeover, mode: settings.mode, customHosts: settings.customHosts.slice(), concurrency: settings.concurrency, codec: nativeCodec() || "default" },
+          version: stats.version, channel: "nova", scriptManager: document.documentElement?.getAttribute("data-btr-userscript-manager") || "", at: Math.round(performance.now()), settings: { takeover: settings.takeover, mode: settings.mode, customHosts: settings.customHosts.slice(), concurrency: settings.concurrency, codec: nativeCodec() || "default" },
           actualTakeover: !player ? "native" : player.nativeTransport ? "compat" : "full",
           // Whether this address is a video at all (the home page and search are not).
           videoPage: (() => { try { return Boolean(routeIdentity()); } catch (_error) { return true; } })(),
@@ -14074,6 +12302,15 @@ var __btrRegionControl = null;
   // A piece the player is actively waiting for hedges sooner: pieces are one second long
   // and its own buffer is shallow.
   const URGENT_HEDGE_MS = 150;
+  // On a distant route the first byte alone takes longer than those, and a copy started then
+  // only halves the bandwidth of the first. So the wait for a first byte also follows what is
+  // usual on this page, up to this much.
+  const HEDGE_LIMIT_MS = 1200;
+  // Once bytes flow: this long without a new one means the node has stopped, and a transfer
+  // with more than SLOW_REMAINING_MS to go after this long is a slow one.
+  const HEDGE_STALL_MS = 400;
+  const SLOW_REMAINING_MS = 1500;
+  const HEDGE_CHECK_MS = 50;
   const FIRST_BYTE_TIMEOUT_MS = 2500;
   const SEGMENT_TIMEOUT_MS = 8000;
   const CACHE_LIMIT = 32;
@@ -14131,6 +12368,11 @@ var __btrRegionControl = null;
     if (events.length > 60) events.shift();
   }
   let activeTransfers = 0;
+  // How long a first byte usually takes on this page, and whether a copy that was started
+  // because its first try was merely slow is running. There is one such copy at a time:
+  // segments downloaded side by side share the line, so they all look slow together.
+  let usualFirstByteMs = 0;
+  let slowCopyRunning = false;
   // Bytes received in the last second, including transfers shorter than one panel poll.
   const byteBuckets = new Map();
   function recordBytes(count) {
@@ -14253,42 +12495,52 @@ var __btrRegionControl = null;
     });
   }
 
-  async function attemptSegment(ctx, url, host, signal) {
+  // onBytes: told how much has arrived and how much is expected (0 when unknown).
+  async function attemptSegment(ctx, url, host, signal, onBytes = null) {
     const startedAt = performance.now();
     activeTransfers += 1;
     schedulePublish();
     let received = 0;
+    const controller = new AbortController();
+    const cancel = () => controller.abort(signal.reason);
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+    // From the request to the first byte of the body: a node may also never send headers.
+    const firstByteTimer = setTimeout(() => controller.abort(new DOMException("直播分片首字节超时", "TimeoutError")), FIRST_BYTE_TIMEOUT_MS);
     try {
       const response = await nativeFetch(swapHost(url, host), {
         credentials: "omit",
         cache: "no-store",
-        signal
+        signal: controller.signal
       });
       if (response.status !== 200 && response.status !== 206) {
+        response.body?.cancel?.().catch?.(() => {});
         throw Object.assign(new Error(`直播分片响应异常：HTTP ${response.status}`), { status: response.status });
       }
       // Nothing here asks for a range, so a 206 is only acceptable when it covers the file.
       const contentRange = rangeCore.parseContentRange(response.headers.get("content-range"));
       if (response.status === 206 && (!contentRange || contentRange.start !== 0 || contentRange.total === null || contentRange.end !== contentRange.total - 1)) {
+        response.body?.cancel?.().catch?.(() => {});
         throw new Error("直播分片只返回了一部分");
       }
+      const declared = response.status === 206 ? contentRange.total : Number(response.headers.get("content-length"));
       const reader = response.body?.getReader?.();
       const chunks = [];
       let firstByteMs = 0;
       if (reader) {
-        const firstByteTimer = setTimeout(() => reader.cancel(new DOMException("直播分片首字节超时", "TimeoutError")).catch(() => {}), FIRST_BYTE_TIMEOUT_MS);
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
           if (!firstByteMs) {
             firstByteMs = performance.now() - startedAt;
             clearTimeout(firstByteTimer);
+            usualFirstByteMs = usualFirstByteMs ? usualFirstByteMs * 0.7 + firstByteMs * 0.3 : firstByteMs;
           }
           chunks.push(value);
           received += value.byteLength;
           recordBytes(value.byteLength);
+          onBytes?.(received, declared > 0 ? declared : 0);
         }
-        clearTimeout(firstByteTimer);
       } else {
         const body = new Uint8Array(await response.arrayBuffer());
         firstByteMs = performance.now() - startedAt;
@@ -14296,9 +12548,8 @@ var __btrRegionControl = null;
         received = body.byteLength;
         recordBytes(received);
       }
-      if (signal?.aborted) throw new DOMException("已取消", "AbortError");
+      if (controller.signal.aborted) throw controller.signal.reason;
       if (received <= 0) throw new Error("直播分片为空");
-      const declared = response.status === 206 ? contentRange.total : Number(response.headers.get("content-length"));
       if (Number.isFinite(declared) && declared > 0 && received !== declared) throw new Error(`直播分片长度不对：收到 ${received}，应为 ${declared}`);
       const bytes = new Uint8Array(received);
       let offset = 0;
@@ -14311,15 +12562,63 @@ var __btrRegionControl = null;
       if (error?.name !== "AbortError" && Number(error?.status) !== 404) ctx.pool.failure(host, received);
       throw error;
     } finally {
+      clearTimeout(firstByteTimer);
+      signal.removeEventListener("abort", cancel);
       activeTransfers -= 1;
       schedulePublish();
     }
   }
 
-  // One segment: the best node first, a hedge copy on the second-best if the first has not
-  // finished after a short delay (shorter when the player is waiting, longer for a
-  // speculative fetch) or fails. A 404 is never counted against a node: for a speculative
-  // fetch it means the segment is not born yet.
+  // When the second copy of a segment should start: at once when the first fails, when its
+  // first byte is late, when its bytes stop, or when it is slow and no other slow one has a
+  // copy already. A first try that is merely sharing the line with others gets none.
+  function watchFirstTry(delayMs) {
+    const startedAt = performance.now();
+    let firstAt = 0, lastAt = 0, received = 0, expected = 0;
+    let timer = null, open = false, slowCopy = false;
+    let openGate;
+    const due = new Promise((resolve) => { openGate = resolve; });
+    function start() {
+      if (open) return;
+      open = true;
+      clearTimeout(timer);
+      openGate();
+    }
+    function check() {
+      const now = performance.now();
+      if (!received) {
+        if (now - startedAt >= Math.max(delayMs, Math.min(HEDGE_LIMIT_MS, usualFirstByteMs * 2))) return start();
+      } else if (now - lastAt >= Math.max(HEDGE_STALL_MS, usualFirstByteMs * 1.5)) {
+        return start();
+      } else if (!slowCopyRunning && now - firstAt > HEDGE_STALL_MS
+        && (now - firstAt) * Math.max(0, expected - received) / received > SLOW_REMAINING_MS) {
+        slowCopyRunning = slowCopy = true;
+        return start();
+      }
+      timer = setTimeout(check, HEDGE_CHECK_MS);
+    }
+    timer = setTimeout(check, HEDGE_CHECK_MS);
+    return {
+      due,
+      failed: start,
+      onBytes(bytes, total) {
+        lastAt = performance.now();
+        firstAt ||= lastAt;
+        received = bytes;
+        expected = total;
+      },
+      stop() {
+        start();
+        if (slowCopy) slowCopyRunning = false;
+        slowCopy = false;
+      }
+    };
+  }
+
+  // One segment: the best node first, and a copy on the second-best when the first does not
+  // come along (watchFirstTry; sooner when the player is waiting, later for a speculative
+  // fetch). A 404 is never counted against a node: for a speculative fetch it means the
+  // segment is not born yet.
   async function downloadSegment(ctx, url, { speculative = false, urgent = false } = {}) {
     const hosts = ctx.pool.pick(2);
     if (!hosts.length) throw new Error("没有可用直播节点");
@@ -14328,21 +12627,17 @@ var __btrRegionControl = null;
     if (ctx.abort.signal.aborted) dropped();
     else ctx.abort.signal.addEventListener("abort", dropped, { once: true });
     const overall = setTimeout(() => controllers.forEach((c) => c.abort(new DOMException("直播分片总超时", "TimeoutError"))), SEGMENT_TIMEOUT_MS);
-    let primaryFailed = () => {};
-    const primaryFailure = new Promise((resolve) => { primaryFailed = resolve; });
+    const watch = hosts.length > 1 ? watchFirstTry(speculative ? HEDGE_MS * 3 : urgent ? URGENT_HEDGE_MS : HEDGE_MS) : null;
     try {
       const attempts = hosts.map((host, index) => (async () => {
         if (index) {
-          await new Promise((resolve) => {
-            const timer = setTimeout(resolve, speculative ? HEDGE_MS * 3 : urgent ? URGENT_HEDGE_MS : HEDGE_MS);
-            primaryFailure.then(() => { clearTimeout(timer); resolve(); });
-          });
+          await watch.due;
           if (controllers[index].signal.aborted) throw new DOMException("已取消", "AbortError");
         }
         try {
-          return await attemptSegment(ctx, url, host, controllers[index].signal);
+          return await attemptSegment(ctx, url, host, controllers[index].signal, index ? null : watch?.onBytes);
         } catch (error) {
-          if (!index) primaryFailed();
+          if (!index) watch?.failed();
           throw error;
         }
       })());
@@ -14353,6 +12648,7 @@ var __btrRegionControl = null;
       throw aggregate?.errors?.at?.(-1) || aggregate;
     } finally {
       clearTimeout(overall);
+      watch?.stop();
       ctx.abort.signal.removeEventListener("abort", dropped);
     }
   }
@@ -14482,11 +12778,16 @@ var __btrRegionControl = null;
       try { Object.defineProperty(response, "url", { value: url }); } catch (_error) {}
       return response;
     } catch (error) {
-      if (error?.name === "AbortError") throw error;
-      stats.lastError = String(error?.message || error).slice(0, 160);
-      stats.lastErrorAt = Math.round(performance.now());
-      remember("warn", "segment failed", stats.lastError);
-      schedulePublish();
+      // Only the player's own abort ends its request. The module may have cancelled the
+      // download itself (acceleration switched off, another stream); the player still needs
+      // the segment then, and nothing has failed.
+      if (signal?.aborted) throw signal.reason || error;
+      if (error?.name !== "AbortError") {
+        stats.lastError = String(error?.message || error).slice(0, 160);
+        stats.lastErrorAt = Math.round(performance.now());
+        remember("warn", "segment failed", stats.lastError);
+        schedulePublish();
+      }
       return nativeFetch(input, init);
     } finally {
       signal?.removeEventListener("abort", stopWaiting);
@@ -14879,8 +13180,14 @@ var __btrRegionControl = null;
     activeTransfers.set(transferId, { at: Date.now(), bps: 0 });
     schedulePublish();
     let received = 0;
+    const controller = new AbortController();
+    const cancel = () => controller.abort(signal.reason);
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+    // From the request to the first byte of the body: a node may also never send headers.
+    const firstByteTimer = setTimeout(() => controller.abort(new DOMException("回放分片首字节超时", "TimeoutError")), FIRST_BYTE_TIMEOUT_MS);
     try {
-      const response = await nativeFetch(host === entry.origin ? url : swapHost(url, host), { credentials: "omit", cache: "no-store", signal });
+      const response = await nativeFetch(host === entry.origin ? url : swapHost(url, host), { credentials: "omit", cache: "no-store", signal: controller.signal });
       if (response.status !== 200 && response.status !== 206) {
         response.body?.cancel?.().catch?.(() => {});
         throw Object.assign(new Error(`回放分片响应异常：HTTP ${response.status}`), { status: response.status });
@@ -14888,32 +13195,28 @@ var __btrRegionControl = null;
       // Nothing here asks for a range, so a 206 is only acceptable when it covers the file.
       const contentRange = rangeCore.parseContentRange(response.headers.get("content-range"));
       if (response.status === 206 && (!contentRange || contentRange.start !== 0 || contentRange.total === null || contentRange.end !== contentRange.total - 1)) {
+        response.body?.cancel?.().catch?.(() => {});
         throw new Error("回放分片只返回了一部分");
       }
       const reader = response.body?.getReader?.();
       const chunks = [];
       let firstByteMs = 0;
       if (reader) {
-        const firstByteTimer = setTimeout(() => reader.cancel(new DOMException("回放分片首字节超时", "TimeoutError")).catch(() => {}), FIRST_BYTE_TIMEOUT_MS);
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (!firstByteMs) {
-              firstByteMs = performance.now() - startedAt;
-              clearTimeout(firstByteTimer);
-              onFirstByte?.();
-            }
-            chunks.push(value);
-            received += value.byteLength;
-            const item = activeTransfers.get(transferId);
-            if (item) {
-              item.bps = received * 1000 / Math.max(1, performance.now() - startedAt);
-              item.at = Date.now();
-            }
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!firstByteMs) {
+            firstByteMs = performance.now() - startedAt;
+            clearTimeout(firstByteTimer);
+            onFirstByte?.();
           }
-        } finally {
-          clearTimeout(firstByteTimer);
+          chunks.push(value);
+          received += value.byteLength;
+          const item = activeTransfers.get(transferId);
+          if (item) {
+            item.bps = received * 1000 / Math.max(1, performance.now() - startedAt);
+            item.at = Date.now();
+          }
         }
       } else {
         const body = new Uint8Array(await response.arrayBuffer());
@@ -14922,7 +13225,7 @@ var __btrRegionControl = null;
         chunks.push(body);
         received = body.byteLength;
       }
-      if (signal?.aborted) throw abortError();
+      if (controller.signal.aborted) throw controller.signal.reason;
       if (received <= 0) throw new Error("回放分片为空");
       const declared = response.status === 206 ? contentRange.total : Number(response.headers.get("content-length"));
       if (Number.isFinite(declared) && declared > 0 && received !== declared) throw new Error(`回放分片长度不对：收到 ${received}，应为 ${declared}`);
@@ -14937,6 +13240,8 @@ var __btrRegionControl = null;
       if (error?.name !== "AbortError" && Number(error?.status) !== 404) entry.pool.failure(host, received);
       throw error;
     } finally {
+      clearTimeout(firstByteTimer);
+      signal.removeEventListener("abort", cancel);
       activeTransfers.delete(transferId);
       schedulePublish();
     }
@@ -15082,7 +13387,9 @@ var __btrRegionControl = null;
     }
   }
 
+  // A download the module cancelled itself (acceleration switched off) has not failed.
   function noteFailure(error) {
+    if (error?.name === "AbortError") return;
     stats.lastError = String(error?.message || error).slice(0, 160);
     stats.lastErrorAt = Math.round(performance.now());
     remember("warn", "segment failed", stats.lastError);
@@ -15148,7 +13455,8 @@ var __btrRegionControl = null;
       try { Object.defineProperty(response, "url", { value: url }); } catch (_error) {}
       return response;
     }, (error) => {
-      if (error?.name === "AbortError" || signal?.aborted) throw error;
+      // Only the page's own abort ends its request; anything else goes to the network.
+      if (signal?.aborted) throw signal.reason || error;
       noteFailure(error);
       return nativeFetch(input, init);
     });
@@ -15366,7 +13674,7 @@ var __btrRegionControl = null;
   function blockingInternational() {
     if (loaded) return latestSettings.enabled !== false && latestSettings.blockInternational === true;
     try {
-      const copy = JSON.parse(localStorage.getItem("BTR_Userscript.sync") || "{}");
+      const copy = JSON.parse(localStorage.getItem("BTR_NOVA_Experimental.sync") || "{}");
       return copy?.enabled !== false && copy?.blockInternational === true;
     } catch (_error) { return false; }
   }
@@ -15427,6 +13735,7 @@ var __btrRegionControl = null;
 })();
 }
 
+/* src/nova/command-key.js */
 /* NOVA per-load command key: written into the injected page code, kept here to sign menu commands */
 const __btrNovaCommandKey = (() => {
   try {
@@ -15444,8 +13753,12 @@ const __btrNovaCommandKey = (() => {
 // isolated content world and unsafeWindow may be absent or equal to that isolated window, so
 // injecting into the page is the only reliable way to reach Bilibili's player and fetch.
 const LOADED = "data-btr-userscript";
-// Which of the two scripts this is: the released one, or the Canary built from main.
-const CHANNEL = "stable" === "canary" ? "canary" : "stable";
+// The script also starts in every iframe on a bilibili page, for the live player, which sits in
+// a live.bilibili.com one. The others (comments, events) get nothing at all.
+const topLevelFrame = (() => { try { return window.self === window.top; } catch (_error) { return false; } })();
+const runsHere = topLevelFrame || /^live\.bilibili\.com$/i.test(location.hostname);
+// What this script calls itself to a plain BTR script that is also switched on.
+const CHANNEL = "nova";
 // Left on the page by the one of the two that found the other already running.
 const ALSO_RUNNING = "data-btr-also-running";
 
@@ -15524,7 +13837,7 @@ function inject() {
 }
 
 function start() {
-  // The released script and the Canary may both be installed and switched on. Only the one
+  // A plain BTR script and NOVA may both be installed and switched on. Only the one
   // that starts first runs: two would answer every settings request from two different
   // stores. The other leaves its mark for the settings page, which asks for one to go.
   if (injected()) {
@@ -15540,8 +13853,8 @@ function start() {
   inject();
 }
 
-if (document.documentElement) start();
-else {
+if (runsHere && document.documentElement) start();
+else if (runsHere) {
   const observer = new MutationObserver(() => {
     if (!document.documentElement) return;
     observer.disconnect();
@@ -15550,15 +13863,16 @@ else {
   observer.observe(document, { childList: true });
 }
 
-// The script runs in bilibili's iframes too; the manager menu entry stays one per tab.
-let topLevelFrame = true;
-try { topLevelFrame = window.self === window.top; } catch (_error) {}
+// The manager menu entry stays one per tab.
 if (typeof GM_registerMenuCommand === "function" && topLevelFrame) {
-  GM_registerMenuCommand(CHANNEL === "canary" ? "线程撕裂者 Canary 设置" : "线程撕裂者设置", () => document.dispatchEvent(new CustomEvent("btr-userscript-open-settings")));
+  GM_registerMenuCommand("线程撕裂者设置", () => document.dispatchEvent(new CustomEvent("btr-userscript-open-settings")));
 }
 
+/* src/nova/manager-bootstrap.js */
 /* NOVA manager-realm preferences and menus */
 ;(() => {
+  // loader.js, just before this file, says whether this frame gets the script at all.
+  if (typeof runsHere === "boolean" && !runsHere) return;
   const managerRoot = globalThis;
   const doc = typeof document !== "undefined" ? document : null;
   if (!doc || typeof doc.addEventListener !== "function") return;
@@ -15568,9 +13882,6 @@ if (typeof GM_registerMenuCommand === "function" && topLevelFrame) {
     preferenceReady: false,
     preferenceEnabled: false,
     userChoice: null,
-    takeoverReady: false,
-    takeoverEnabled: false,
-    takeoverChoice: null,
     queuedCommands: []
   };
   try { Object.defineProperty(managerRoot, "__BTR_NOVA_MANAGER_BRIDGE__", { configurable: false, value: state }); }
@@ -15578,7 +13889,7 @@ if (typeof GM_registerMenuCommand === "function" && topLevelFrame) {
 
   const managerApi = typeof GM !== "undefined" && GM ? GM : null;
   const register = typeof GM_registerMenuCommand === "function" ? GM_registerMenuCommand : null;
-  const allowed = new Set(["enable", "disable", "diagnostics", "export", "clear", "takeover-on", "takeover-off"]);
+  const allowed = new Set(["enable", "disable", "diagnostics", "export", "clear"]);
   // The command key lives only in this realm and in the injected page code. It is folded into
   // the MAC's pads here, at once; the DOM carries the command, a rising sequence number and the
   // MAC. Tagging is synchronous, so commands reach the page in the order they were sent.
@@ -15755,7 +14066,6 @@ if (typeof GM_registerMenuCommand === "function" && topLevelFrame) {
 
   return freeze({ createCommandMac, hmacSha256Hex });
 });
-
     return module.exports;
   })();
   const commandMac = typeof __btrNovaCommandKey === "string" && commandMacApi
@@ -15775,11 +14085,6 @@ if (typeof GM_registerMenuCommand === "function" && topLevelFrame) {
     if (!state.ready || !state.preferenceReady) return;
     send(state.userChoice || (state.preferenceEnabled ? "enable" : "disable"));
   }
-  // The takeover switch is saved apart from N9 and is off unless it was turned on.
-  function applySavedTakeover() {
-    if (!state.ready || !state.takeoverReady) return;
-    send(state.takeoverChoice || (state.takeoverEnabled ? "takeover-on" : "takeover-off"));
-  }
   function ready(event) {
     let message = null;
     try {
@@ -15792,59 +14097,19 @@ if (typeof GM_registerMenuCommand === "function" && topLevelFrame) {
     if (state.ready) return;
     state.ready = true;
     applySavedPreference();
-    applySavedTakeover();
     const queued = state.queuedCommands.splice(0);
     for (const command of queued) send(command);
   }
   doc.addEventListener("btr-nova-page-ready", ready);
 
-  // The user's takeover choice, from the menu or from the switch in BTR's panel: saved here,
-  // in the manager, and sent to the page as a signed command.
-  function chooseTakeover(command) {
-    state.takeoverChoice = command;
-    try { Promise.resolve(managerApi?.setValue?.("novaTakeoverEnabled", command === "takeover-on")).catch(() => {}); }
-    catch (_error) {}
-    if (state.ready) send(command);
-  }
-  // The same switch in BTR's settings panel (0.7.3). The panel is page DOM; this listener is
-  // added at document-start, before page scripts, and normally runs in the manager's isolated
-  // world, out of the page's reach. Only a real click counts: isTrusted cannot be forged, and is
-  // false for script clicks and dispatched events. What it reads of the event and the switch
-  // uses accessors captured here, so a page sharing this world cannot redirect a real click.
-  const panelClick = (() => {
-    try {
-      const call = Function.prototype.call;
-      const accessor = (proto, name) => {
-        const get = Object.getOwnPropertyDescriptor(proto, name)?.get;
-        return typeof get === "function" ? call.bind(get) : null;
-      };
-      const pathOf = typeof Event.prototype.composedPath === "function" ? call.bind(Event.prototype.composedPath) : null;
-      const idOf = accessor(Element.prototype, "id");
-      const typeOf = accessor(HTMLInputElement.prototype, "type");
-      const checkedOf = accessor(HTMLInputElement.prototype, "checked");
-      if (!pathOf || !idOf || !typeOf || !checkedOf) return null;
-      return (event) => {
-        try {
-          if (event.isTrusted !== true) return;
-          const target = pathOf(event)[0];
-          if (!target || idOf(target) !== "nova-takeover" || typeOf(target) !== "checkbox") return;
-          chooseTakeover(checkedOf(target) ? "takeover-on" : "takeover-off");
-        } catch (_error) {}
-      };
-    } catch (_error) { return null; }
-  })();
-  try { if (panelClick) doc.defaultView?.addEventListener?.("click", panelClick, true); } catch (_error) {}
-
   const commands = [
     ["NOVA: Enable local N9 shadow telemetry", "enable"],
     ["NOVA: Disable local N9 shadow telemetry", "disable"],
-    ["NOVA 接管（實驗）：開啟", "takeover-on"],
-    ["NOVA 接管（實驗）：關閉", "takeover-off"],
     ["NOVA: Open local diagnostics", "diagnostics"],
     ["NOVA: Export current local trace", "export"],
     ["NOVA: Clear current local trace", "clear"]
   ];
-  if (register) {
+  if (register && (typeof topLevelFrame !== "boolean" || topLevelFrame)) {
     for (const [label, command] of commands) {
       try {
         register(label, () => {
@@ -15854,8 +14119,6 @@ if (typeof GM_registerMenuCommand === "function" && topLevelFrame) {
             try { Promise.resolve(managerApi?.setValue?.("n9TelemetryEnabled", enabled)).catch(() => {}); }
             catch (_error) {}
             if (state.ready) send(command);
-          } else if (command === "takeover-on" || command === "takeover-off") {
-            chooseTakeover(command);
           } else if (!send(command)) {
             state.queuedCommands.push(command);
             if (state.queuedCommands.length > 5) state.queuedCommands.shift();
@@ -15876,20 +14139,8 @@ if (typeof GM_registerMenuCommand === "function" && topLevelFrame) {
   } else {
     state.preferenceReady = true;
   }
-  if (typeof managerApi?.getValue === "function") {
-    try {
-      Promise.resolve(managerApi.getValue("novaTakeoverEnabled", false)).then((value) => {
-        state.takeoverEnabled = value === true;
-        state.takeoverReady = true;
-        applySavedTakeover();
-      }, () => { state.takeoverReady = true; applySavedTakeover(); });
-    } catch (_error) { state.takeoverReady = true; }
-  } else {
-    state.takeoverReady = true;
-  }
   if (doc.documentElement?.hasAttribute?.("data-btr-nova-page-ready")) {
     ready({ detail: JSON.stringify({ v: 2, ready: true }) });
   }
 })();
-
 })();

@@ -199,6 +199,35 @@
   // another try through the exploration slot.
   const MEASUREMENT_TTL_MS = 90000;
 
+  // Shared by the whole page, whatever the file.
+  // Nodes whose last request had no reply at all when it was cancelled. A copy that wins
+  // cancels the hanging first try before any timeout, so the resolver never saw a failure and
+  // kept starting on the same node. It is a hint, not a strike: the viewer may have caused the
+  // cancel by seeking.
+  const SILENT_NODE_MS = 60000;
+  const silentUntil = new Map();
+  const isSilent = (url) => (silentUntil.get(hostOf(url)) || 0) > Date.now();
+  // How fast each node was lately. It only decides who opens the race for a file's header.
+  // Choosing the nodes for media by it made playback far worse whenever the remembered fast
+  // nodes had turned slow since.
+  const NODE_SPEED_TTL_MS = 300000;
+  const NODE_SPEED_LIMIT = 64;
+  const nodeSpeeds = new Map();
+  function rememberNodeSpeed(url, bps, bytes) {
+    const host = hostOf(url);
+    const old = nodeSpeeds.get(host);
+    const now = Date.now();
+    // A small transfer says less about the node than a large one.
+    const weight = 0.35 * Math.min(1, bytes > 0 ? bytes / (256 * 1024) : 1);
+    nodeSpeeds.delete(host);
+    nodeSpeeds.set(host, { at: now, bps: old && now - old.at < NODE_SPEED_TTL_MS ? old.bps * (1 - weight) + bps * weight : bps });
+    if (nodeSpeeds.size > NODE_SPEED_LIMIT) nodeSpeeds.delete(nodeSpeeds.keys().next().value);
+  }
+  function nodeSpeed(url) {
+    const item = nodeSpeeds.get(hostOf(url));
+    return item && Date.now() - item.at < NODE_SPEED_TTL_MS ? item.bps : 0;
+  }
+
   function createResolver(representation, getMode, bans = null, getCustomHosts = null) {
     const health = new Map();
     // What is known about a node's speed, per node and file, without the query. An address
@@ -264,10 +293,12 @@
 
     function rangeCandidates() {
       const now = Date.now();
-      const pool = urls()
+      const open = urls()
         .filter((url) => (health.get(url)?.blockedUntil || 0) <= now)
         .sort(bySpeed);
-      if (!pool.length) return urls();
+      if (!open.length) return urls();
+      const answering = open.filter((url) => !isSilent(url));
+      const pool = answering.length ? answering : open;
       const firstRange = mediaRangeCount === 0;
       const width = Math.min(firstRange ? pool.length : 6, pool.length);
       let selected;
@@ -304,12 +335,20 @@
       const backup = representation?.backupUrl || representation?.backup_url || representation?.backup_url_list || [];
       // The first request also races the addresses Bilibili handed out, except in the custom
       // mode, which keeps to the picked servers.
-      const originals = customServers(getMode?.(), getCustomHosts?.()).length ? [] : [primary, ...(Array.isArray(backup) ? backup : [])]
+      const custom = customServers(getMode?.(), getCustomHosts?.()).length > 0;
+      const originals = custom ? [] : [primary, ...(Array.isArray(backup) ? backup : [])]
         .map(safeMediaUrl)
         .filter(Boolean);
       const candidates = unbanned([...originals, ...allUrls()]
         .filter((url, index, all) => all.indexOf(url) === index))
         .filter((url) => (health.get(url)?.blockedUntil || 0) <= now);
+      if (!custom) {
+        candidates.sort((a, b) => Number(isSilent(a)) - Number(isSilent(b)) || nodeSpeed(b) - nodeSpeed(a));
+        // A new file may be on no node but the one Bilibili named first, so that one is
+        // always among the first to be asked.
+        const index = candidates.indexOf(originals[0]);
+        if (index > 2) candidates.splice(2, 0, ...candidates.splice(index, 1));
+      }
       return candidates.slice(0, 8);
     }
 
@@ -317,11 +356,13 @@
       const now = Date.now();
       return urls()
         .filter((url) => (health.get(url)?.blockedUntil || 0) <= now)
-        .sort(bySpeed);
+        .sort((a, b) => Number(isSilent(a)) - Number(isSilent(b)) || bySpeed(a, b));
     }
 
-    function success(url, bps) {
+    function success(url, bps, bytes) {
       bans?.success?.(url);
+      silentUntil.delete(hostOf(url));
+      if (bps > 0) rememberNodeSpeed(url, bps, bytes);
       const old = measurement(url) || {};
       const now = Date.now();
       const measured = bps > 0;
@@ -337,14 +378,21 @@
 
     // The speed of a transfer that was cut off before its end. It says how fast the node is
     // and nothing more: the address has not proven itself, and earlier failures stay.
-    function sample(url, bps) {
+    function sample(url, bps, bytes) {
       if (!(bps > 0)) return;
+      silentUntil.delete(hostOf(url));
+      rememberNodeSpeed(url, bps, bytes);
       const old = measurement(url) || {};
       routes.set(routeOf(url), {
         lastSuccessAt: old.lastSuccessAt || 0,
         lastMeasuredAt: Date.now(),
         bps: old.bps ? old.bps * 0.65 + bps * 0.35 : bps
       });
+    }
+
+    // A request to this node was cancelled after a good while without any reply.
+    function silent(url) {
+      silentUntil.set(hostOf(url), Date.now() + SILENT_NODE_MS);
     }
 
     function failure(url, error, receivedBytes = 0) {
@@ -379,7 +427,7 @@
     // The measured download speed of an address, for weighting piece assignments. 0 when
     // there is none or it has gone stale.
     const speed = (url) => (measuredNow(url) ? measurement(url)?.bps || 0 : 0);
-    return Object.freeze({ allows, failure, ordered, rangeCandidates, rescueCandidates, sample, speed, startupCandidates, status, success, urls });
+    return Object.freeze({ allows, failure, isSilent, ordered, rangeCandidates, rescueCandidates, sample, silent, speed, startupCandidates, status, success, urls });
   }
 
   root.__BILI_CDN_RESOLVER_FACTORY__ = Object.freeze({
