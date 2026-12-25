@@ -2,15 +2,17 @@
 
 **2.2.1.nova.2** · ARM64（arm64-v8a）· Android 7.0 以上 · 目標 Android 17
 
-**[下載 APK 壓縮檔（23.6 MiB）](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/android/PiliPlus-NOVA-2.2.1.nova.2-arm64-v8a.zip)** · [下載對應原始碼（11.2 MiB）](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/android/PiliPlus-NOVA-2.2.1.nova.2-source.zip) · [SHA-256 校驗值](SHA256SUMS)
+**[直接下載 APK（53.0 MiB）](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-2.2.1.nova.2/PiliPlus-NOVA-2.2.1.nova.2-arm64-v8a.apk)** · [Release](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-2.2.1.nova.2) · [下載對應原始碼（11.2 MiB）](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/android/PiliPlus-NOVA-2.2.1.nova.2-source.zip) · [SHA-256 校驗值](SHA256SUMS)
 
 這是基於 [PiliPlus 海外加速版](https://github.com/lemonteaau/PiliPlus/tree/a30696f1d508506e56321c2133edc834be191b85) 的獨立 Android 應用程式。手機版沿用 PiliPlus 的版本編號，這一版已移植網頁版 NOVA 0.8.2 的番劇起播改動。
 
 ## 安裝與更新
 
-1. 在 ARM64 Android 手機下載上方 ZIP，使用檔案管理員解壓縮，再點開裡面的 APK。首次安裝選「安裝」，從 2.2.1.nova.1 升級時選「更新」，可保留設定。
+1. 在 ARM64 Android 手機下載上方 APK，從下載清單點開。首次安裝選「安裝」，從 2.2.1.nova.1 升級時選「更新」，可保留設定。
 2. 開啟 PiliPlus NOVA，前往「設定 → 音视频设置」。想忽略觀看進度時，打開「每支影片從頭播放」。此選項預設關閉，支援線上影片、番劇及離線影片。
 3. 在同一頁查看「线程撕裂者：剧集加速 · NOVA 0.8.2」。未連上 Wi-Fi 時，「行動網路限制連線數」預設讓自動模式最多使用 16 條連線，可自行關閉。
+
+若無法直接下載 APK，可改用 [ZIP 備份（23.6 MiB）](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/android/PiliPlus-NOVA-2.2.1.nova.2-arm64-v8a.zip)，解壓縮後再點開裡面的 APK。
 
 套件識別碼為 **io.github.natsuyume0124.piliplus.nova**，版本碼為 **10002**。可與原版 PiliPlus 並存。手機版使用獨立簽章，請從本頁手動更新。
 
