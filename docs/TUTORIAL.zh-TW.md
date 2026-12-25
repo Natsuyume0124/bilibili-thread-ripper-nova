@@ -1,13 +1,12 @@
 # 使用教學
 
-這份教學適用於 **NOVA 0.8.2 Experimental**（基於 BTR 2026.12.9.1）。已安裝舊版 NOVA 的使用者可直接[更新腳本](#2-安裝腳本)。
+這份教學適用於 **NOVA 0.9.0 Experimental**（基於 BTR 2026.12.9.1）。已安裝舊版 NOVA 的使用者可直接[更新腳本](#2-安裝腳本)。
 
 - [1. 安裝 Tampermonkey](#1-安裝-tampermonkey)
 - [2. 安裝腳本](#2-安裝腳本)
 - [3. 確認有在運作](#3-確認有在運作)
 - [4. 設定面板說明](#4-設定面板說明)
   - [每支影片從頭播放](#播放起點)
-- [5. NOVA 接管開關（只有實驗版）](#5-nova-接管開關只有實驗版)
 - [地區解鎖（Region Companion）](#地區解鎖region-companion)
 - [更新與移除](#更新與移除)
   - [回退到舊版](#回退到舊版)
@@ -30,10 +29,10 @@ Tampermonkey 是管理「使用者腳本」的瀏覽器擴充功能。
 | 版本 | 安裝連結 |
 | --- | --- |
 | 穩定版：原版 BTR（原作者發布，會自動更新） | [點這裡安裝](https://raw.githubusercontent.com/MrTangLuyao/Bilibili-thread-ripper/main/user_scripts/bilibili-thread-ripper.user.js) |
-| 實驗版 NOVA 0.8.2 | [安裝或更新](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.2-experimental.user.js) |
+| 實驗版 NOVA 0.9.0 | [安裝或更新](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.9.0-experimental.user.js) |
 
 1. 點安裝連結，Tampermonkey 會打開一個安裝頁，顯示腳本名稱和它要求的權限。
-2. 按「**安裝**」。如果你之前裝過 NOVA 0.8.1、0.8.0 或 0.7.3，請確認更新頁顯示「BTR NOVA Experimental」和版本號 0.8.2，再按「更新」。原本的設定會保留。
+2. 按「**安裝**」。如果你之前裝過舊版 NOVA，請確認更新頁顯示「BTR NOVA Experimental」和版本號 0.9.0，再按「更新」。原本的設定會保留。
 3. 如果你同時裝了原版和實驗版，到 Tampermonkey 的「管理面板」把其中一個**停用或刪除**，避免兩個同時執行。
 
 如果點連結後只看到一大段程式碼，表示 Tampermonkey 沒有接手：確認它已經安裝並啟用，然後重新整理那一頁。
@@ -42,7 +41,7 @@ Tampermonkey 是管理「使用者腳本」的瀏覽器擴充功能。
 
 1. 打開任何一支 B 站影片，例如 <https://www.bilibili.com/video/BV1GJ411x7h7>。
 2. 畫面角落會出現一個**粉紅色圓鈕**，這就是 BTR 的入口。
-3. 點它會打開設定面板，最上面寫著「线程撕裂者」。實驗版的版本號是「v0.8.2-experimental · BTR 2026.12.9.1」。
+3. 點它會打開設定面板，最上面寫著「线程撕裂者」。實驗版的版本號是「v0.9.0-experimental · BTR 2026.12.9.1」。
 
 沒看到圓鈕的話，先看[常見問題](#常見問題)。
 
@@ -58,7 +57,6 @@ Tampermonkey 是管理「使用者腳本」的瀏覽器擴充功能。
 | 接管方式：全接管／兼容模式 | 全接管：影片由腳本自己播放、下載和緩衝，最快，但幾乎不相容其他增強外掛。兼容模式：裝了其他 B 站增強外掛、或遇到播放問題時改用。Safari 建議用兼容模式。 | 全接管 |
 | 运行状态 | 目前同時下載的段數和速度。 | 只是顯示 |
 | 播放起點 | [每支影片從頭播放](#播放起點)可略過上次觀看位置。 | 預設關閉 |
-| NOVA（實驗） | 只有實驗版才有，見[第 5 節](#5-nova-接管開關只有實驗版)。 | 關閉 |
 | 地區解鎖 | 只有實驗版、而且載入 Region Companion 時才會出現，見[地區解鎖](#地區解鎖region-companion)。 | 關閉 |
 
 **高级设置**（點「高级设置」展開，分四個分頁）：
@@ -70,29 +68,15 @@ Tampermonkey 是管理「使用者腳本」的瀏覽器擴充功能。
 | 功能 | 诊断信息（回報問題用）、音频加速、剧集加速、直播加速（实验性）、平滑切换（切畫質時先準備好再切換，不會中斷播放）、自动清晰度最高、阻止使用国际版。 |
 | 界面 | 悬浮按钮：是否顯示角落的粉紅色圓鈕。關掉後，可以從 Tampermonkey 的選單打開面板。 |
 
-設定會自動記住。面板最下方的「恢复默认设置」會把原版的設定還原，並關閉「每支影片從頭播放」，不會動到 NOVA 接管開關和地區解鎖。
+設定會自動記住。面板最下方的「恢复默认设置」會把原版的設定還原，並關閉「每支影片從頭播放」，不會動到地區解鎖。
 
 ### 播放起點
 
 在面板首頁「播放起點」開啟「每支影片從頭播放」。下一支影片、下一個分 P 或下一集會從 00:00 起播。開啟當下不會將正在看的影片倒帶，想立即套用可重新整理頁面。若 B 站短暫顯示「已為您定位」，請以實際播放時間為準。關閉後回到 B 站原本的續播方式。此功能不刪除歷史紀錄，也不改變自動播放設定。
 
-## 5. NOVA 接管開關（只有實驗版）
-
-NOVA 會記錄哪些 B 站伺服器比較快。開啟「NOVA 接管」後，當某一段影片的主要位址失敗、要改試備用位址時，NOVA 會把它認為比較快的排在前面。
-
-開關下方有一行灰色小字說明目前狀態，例如：
-
-- 「關閉 · 使用 BTR 原本的節點順序」：沒有接管。
-- 「開啟 · 等待下載」：已開啟，還沒有影片在下載。
-- 「開啟 · 已調整 8/88 次備用節點順序 · 未調整主因：節點重複（75）」：問了 88 次，真的改了 8 次。其餘大多因為 B 站給的備用位址其實是同一台伺服器，沒有可以調整的。
-
-**建議保持關閉。** 在測試中，開或關的速度幾乎一樣，因為 B 站常常只給同一台伺服器的不同網址。想觀察它在你的網路下有沒有幫助，可以開著看那行小字：「已調整」的次數常常很高，才值得一直開著。
-
-這個開關只能由你親手點擊切換；網頁上的程式即使模擬點擊，也改不了它。
-
 ## 地區解鎖（Region Companion）
 
-選擇大陸後，腳本會再次確認 Companion 回覆。0.8.2 會在播放器核心初始化時同步取得當集播放清單。遇到黑屏或轉圈時，請先讓分頁保持在前景。首次播放清單請求超過 4.8 秒會取消並重試，後續請求的逾時上限為 9 秒。若起播持續 15 秒沒有進度，重新確認路由後會嘗試重新整理一次，同分頁兩分鐘內最多一次。仍無法播放時請查看面板的路由狀態。連線不通、會員權限、試看和 DRM 限制無法靠重試解決。
+選擇大陸後，腳本會再次確認 Companion 回覆。腳本會在播放器核心初始化時同步取得當集播放清單。遇到黑屏或轉圈時，請先讓分頁保持在前景。首次播放清單請求超過 4.8 秒會取消並重試，後續請求的逾時上限為 9 秒。若起播持續 15 秒沒有進度，重新確認路由後會嘗試重新整理一次，同分頁兩分鐘內最多一次。仍無法播放時請查看面板的路由狀態。連線不通、會員權限、試看和 DRM 限制無法靠重試解決。
 
 Region Companion 是一個**選用的**瀏覽器擴充功能，用來觀看港澳台或大陸限定的番劇。它只搭配實驗版使用。不需要的話可以跳過這一節。
 
@@ -109,13 +93,17 @@ Region Companion 是一個**選用的**瀏覽器擴充功能，用來觀看港�
 1. 在本專案的 GitHub 頁面按「**Code → Download ZIP**」，解壓縮。
 2. Chrome 網址列輸入 `chrome://extensions`（Edge 是 `edge://extensions`），打開「**開發人員模式**」。
 3. 按「**載入未封裝項目**」，選擇解壓縮後的 `region-companion` 資料夾。
-4. 回到 B 站影片頁（`www.bilibili.com`），重新整理，打開 BTR 面板。第一頁會多出「**地區解鎖**」區塊，下面寫著「關閉 · B 站連線不經過代理」。沒有出現的話，確認擴充功能已啟用，再重新整理一次。
+4. 回到 B 站影片頁（`www.bilibili.com`），重新整理，打開 BTR 面板。第一頁會多出「**地區解鎖**」區塊，下面寫著「關閉 · B 站連線不經過地區代理」。沒有出現的話，確認擴充功能已啟用，再重新整理一次。
 5. 需要時選「港澳台」或「大陸」。切換後頁面會**自動重新整理**，讓 B 站的頁面和影片資訊都走新的路線。
-6. 狀態會顯示例如「港澳台 · 代理已接管 · 路由：尚未驗證」。第一支影片透過這條路線成功播放後，會變成「路由：正常」。不用時選「關閉」。
+6. 狀態會顯示例如「港澳台 · 代理已接管 · 路由：尚未驗證」。第一集番劇透過這條路線成功播放後，會變成「路由：正常」；一般影片不會改變這個狀態。不用時選「關閉」。
 
 地區解鎖只負責讓 B 站回應可以播放的資訊；需要登入或大會員的內容，一樣需要你自己的帳號權限。
 
 Firefox 和 Safari 不支援這個擴充功能。
+
+### 更新 Companion
+
+更新腳本不會更新 Companion。用新版的 `region-companion` 資料夾取代舊的，再到擴充功能頁按 Companion 的「重新載入」，最後重新整理 B 站頁面。
 
 ### 移除
 
@@ -131,8 +119,9 @@ Firefox 和 Safari 不支援這個擴充功能。
 
 新版有問題時，可以裝回舊版。所有舊版都在 README 的[歷史版本](../README.md#歷史版本回退用)表格裡。
 
+- **退回 NOVA 0.8.2**。若 0.9.0 比較慢或不穩，可[安裝 0.8.2](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.2-experimental.user.js) 並確認「降級」，設定會保留。
 - **退回 NOVA 0.8.1**。若連線較慢且遇到頻繁重試，可[安裝 0.8.1](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.1-experimental.user.js) 並確認「降級」。這一版仍有「每支影片從頭播放」。
-- **退回 NOVA 0.8.0 或 0.7.3**。選擇 [0.8.0](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.0-experimental.user.js) 或 [0.7.3](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.7.3-experimental.user.js)，在 Tampermonkey 確認「降級」。舊版沒有「每支影片從頭播放」。要回到 0.8.2，請按[安裝連結](#2-安裝腳本)重新更新。
+- **退回 NOVA 0.8.0 或 0.7.3**。選擇 [0.8.0](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.0-experimental.user.js) 或 [0.7.3](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.7.3-experimental.user.js)，在 Tampermonkey 確認「降級」。舊版沒有「每支影片從頭播放」。要回到 0.9.0，請按[安裝連結](#2-安裝腳本)重新更新。
 - **改用 2026.10.8.0-fork 穩定版**：它是另一支腳本。安裝後，到 Tampermonkey 管理面板把「BTR NOVA Experimental」**停用**，兩個不要同時開。
 - 回退後重新整理 B 站頁面就生效。
 

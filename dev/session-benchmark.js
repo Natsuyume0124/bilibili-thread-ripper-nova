@@ -524,7 +524,9 @@ async function runAll(jobs) {
 
 function quantile(values, share) {
   const sorted = [...values].sort((a, b) => a - b);
-  return Math.round(sorted[Math.min(sorted.length - 1, Math.floor(share * sorted.length))]);
+  // Between two samples, not the upper one: with an even count that made medians too high.
+  const at = share * (sorted.length - 1), low = Math.floor(at);
+  return Math.round(sorted[low] + (sorted[Math.min(low + 1, sorted.length - 1)] - sorted[low]) * (at - low));
 }
 
 async function main() {

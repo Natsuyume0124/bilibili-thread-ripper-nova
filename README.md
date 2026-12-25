@@ -2,11 +2,11 @@
 
 **[下載 Android 安裝包（ARM64 ZIP）](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/android/PiliPlus-NOVA-2.2.1.nova.2-arm64-v8a.zip)** · [手機版說明與原始碼](android/) · PiliPlus NOVA 2.2.1.nova.2
 
-**NOVA 0.8.2 Experimental** · 網頁版 · 基於 BTR 2026.12.9.1
+**NOVA 0.9.0 Experimental** · 網頁版 · 基於 BTR 2026.12.9.1
 
-**[安裝或更新 NOVA 0.8.2](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.2-experimental.user.js)** · [使用教學](docs/TUTORIAL.zh-TW.md) · [版本紀錄](docs/nova/CHANGELOG.md) · [回退到舊版](docs/TUTORIAL.zh-TW.md#回退到舊版)
+**[安裝或更新 NOVA 0.9.0](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.9.0-experimental.user.js)** · [使用教學](docs/TUTORIAL.zh-TW.md) · [版本紀錄](docs/nova/CHANGELOG.md) · [回退到舊版](docs/TUTORIAL.zh-TW.md#回退到舊版)
 
-NOVA 把 B 站影片切成小段，從多個 CDN 節點同時下載。你可以自訂播放起點、調整備用節點的嘗試順序，也可以選用 Region Companion。這是 [MrTangLuyao/Bilibili-thread-ripper](https://github.com/MrTangLuyao/Bilibili-thread-ripper) 的獨立分支，沿用 MIT 授權。
+NOVA 把 B 站影片切成小段，從多個 CDN 節點同時下載。你可以自訂播放起點，也可以選用 Region Companion。這是 [MrTangLuyao/Bilibili-thread-ripper](https://github.com/MrTangLuyao/Bilibili-thread-ripper) 的獨立分支，沿用 MIT 授權。
 
 ## Android 手機版
 
@@ -14,13 +14,16 @@ PiliPlus NOVA 支援原生播放、番劇加速與「每支影片從頭播放」
 
 手機版不需要安裝瀏覽器腳本。Region Companion 地區代理與直播加速僅適用於網頁版。
 
-## 網頁版 0.8.2 更新重點
+## 網頁版 0.9.0 更新重點
 
-- **大陸番劇更早讀取播放清單**。播放器出現後，腳本會在原生核心初始化時同步讀取當集清單。已有內嵌清單時不重複請求。
-- **切集時取消舊請求**。同一集只改變網址參數時，保留正在讀取的清單。換集後取消上一集請求。
-- **縮短首次逾時**。首次播放清單請求逾時改為 4.8 秒，重試仍給 9 秒。若代理持續很慢，首次請求可能在回覆前被取消。前景分頁的 15 秒檢查和兩分鐘內最多重新整理一次的限制維持不變。
+- **更快避開壞節點**。前幾個伺服器沒有回應時，會更早改試其他位址，並記住一分鐘內沒有回應的節點。
+- **先下載馬上要播的部分**。網路較慢時，暫緩較後面的片段，讓正在等的片段先下載完。
+- **直播與回放減少多餘的重複下載**，逾時涵蓋等待回應的階段。加速失敗或關閉時交回 B 站原本的下載方式。
+- **接管更穩定**。播放清單請求 12 秒後重試，斷網恢復後會自動再接管一次；無關的內嵌框架不再載入腳本。
+- **Region Companion** 在瀏覽器回收背景程式後仍保留狀態，切換地區不會互相覆蓋。更新後需要到擴充功能頁手動重新載入。
+- **移除「NOVA 接管」開關**，因為測試中開或關幾乎沒有差別。
 
-> Chrome 模擬中，核心延遲 1.4 秒、清單延遲 1.1 秒時，接管播放器約從 2.6 秒縮短至 1.4 秒。實際首幀時間仍受代理、CDN 和解碼影響。尚未以真實代理驗證。請先閱讀 [Companion 的連線範圍與限制](docs/TUTORIAL.zh-TW.md#開啟前請先了解)。
+> 以下是下載模擬的中位數（24 組樣本），不是真實影片的實測。線路 1 MB/s：起播 5.4 → 2.9 秒、拖曳 7.6 → 4.3 秒、卡頓 5.4 → 0 秒。前三個節點沒有回應：起播 8.0 → 2.7 秒。代價是把緩衝填滿會變慢：節點正常時 3.9 → 4.3 秒，線路 1 MB/s 時 15.4 → 19.9 秒。最快的節點突然變慢，而且線路只有 0.7 MB/s 時，緊接著切換畫質也會變慢（3.7 → 5.9 秒）。番劇使用兼容模式，多數下載順序的改動對番劇沒有作用。在一條快速線路上實測一般影片（未登入、360p、各 12 次），0.8.2 和 0.9.0 的起播與拖曳時間差不多。
 
 ![示範](docs/demo.gif)
 
@@ -29,7 +32,7 @@ PiliPlus NOVA 支援原生播放、番劇加速與「每支影片從頭播放」
 | 版本 | 功能 | 適合誰 |
 | --- | --- | --- |
 | [PiliPlus NOVA 手機版](android/) | 原生播放、番劇起播優化、行動網路連線限制 | ARM64 Android 手機使用者 |
-| [NOVA 0.8.2 實驗版](dist/BTR-NOVA-0.8.2-experimental.user.js) | 播放起點、NOVA 接管、地區面板與本機遙測，手動更新 | 想試新功能的使用者 |
+| [NOVA 0.9.0 實驗版](dist/BTR-NOVA-0.9.0-experimental.user.js) | 更快避開沒有回應的節點、播放起點、地區面板與本機遙測，手動更新 | 想試新功能的使用者 |
 | [原版 BTR](https://github.com/MrTangLuyao/Bilibili-thread-ripper) | 原作者發布的穩定版，支援自動更新 | 希望維持原版功能的使用者 |
 | [Region Companion](region-companion/) | 搭配 NOVA 使用的選用擴充功能，透過第三方代理切換港澳台／大陸路由 | 需要切換地區的 Chrome 或 Edge 使用者 |
 
@@ -41,6 +44,7 @@ PiliPlus NOVA 支援原生播放、番劇加速與「每支影片從頭播放」
 
 | 版本 | 安裝連結 | 說明 |
 | --- | --- | --- |
+| NOVA 0.8.2 | [安裝](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.2-experimental.user.js) | 0.9.0 之前的版本，有 NOVA 接管 |
 | NOVA 0.8.0 | [安裝](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.0-experimental.user.js) | 沿用 BTR 2026.12.9.1，含 NOVA 接管與地區面板 |
 | NOVA 0.7.3 | [安裝](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.7.3-experimental.user.js) | 舊的 2026.10.8.0-fork 底層 + NOVA |
 | 2026.10.8.0-fork 穩定版 | [安裝](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/bilibili-thread-ripper-stability-region-2026.10.8.0-fork.user.js) | 舊的穩定版，沒有 NOVA |
@@ -50,15 +54,14 @@ PiliPlus NOVA 支援原生播放、番劇加速與「每支影片從頭播放」
 ## 網頁版快速開始
 
 1. 在瀏覽器裝好 [Tampermonkey](https://www.tampermonkey.net/)（Chrome、Edge、Firefox 都可以）。
-2. 選擇 [NOVA 0.8.2 實驗版](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.2-experimental.user.js) 或 [原版穩定版](https://raw.githubusercontent.com/MrTangLuyao/Bilibili-thread-ripper/main/user_scripts/bilibili-thread-ripper.user.js)，在 Tampermonkey 按「安裝」或「更新」。
+2. 選擇 [NOVA 0.9.0 實驗版](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.9.0-experimental.user.js) 或 [原版穩定版](https://raw.githubusercontent.com/MrTangLuyao/Bilibili-thread-ripper/main/user_scripts/bilibili-thread-ripper.user.js)，在 Tampermonkey 按「安裝」或「更新」。
 3. 打開任何一支 B 站影片。畫面角落出現粉紅色圓鈕，就代表成功了，點它可以打開設定面板。
 
 Chrome／Edge 較新的版本需要另外開啟「允許使用者指令碼」，否則腳本不會執行。完整步驟、設定說明、地區解鎖和常見問題，請看 **[使用教學](docs/TUTORIAL.zh-TW.md)**。
 
 ## NOVA 和原版的差異
 
-- 「NOVA 接管」預設關閉。開啟後保留原版的首選節點，在有足夠的下載紀錄時調整備用節點順序。
-- 上游原始碼只直接修改了 `src/idm-downloader.js`。建置時會核對其他上游核心檔案的雜湊值，並加入 NOVA 模組、設定面板和起播處理邏輯。
+- 下載順序、起播競速、直播與回放的備用請求、播放器接管和 Region Companion 都有 NOVA 自己的修改，直接寫在 `src/` 裡。0.8.2 以前的「NOVA 接管」開關已移除，因為測試中幾乎沒有效果。
 - 實驗版不會自動更新。更新時請重新點選頁首的安裝連結。
 - 詳細內容見 [docs/nova/CHANGELOG.md](docs/nova/CHANGELOG.md)。
 
@@ -84,6 +87,8 @@ node dev/region-companion-test.js
 # 瀏覽器測試需要 Playwright，使用本機 Chrome 時設定 BTR_CHROME_PATH
 # npm test 只在設定 BTR_TEST_BVID 和 BTR_TEST_CID 後執行真實影片測試
 npm test
+# 比較兩份 src 的下載表現（模擬，虛擬時鐘，結果可重現）
+node dev/session-benchmark.js <舊版的 src> src
 # 使用模擬播放器與 Companion 測試 NOVA 成品
 node dev/nova-browser-test.js
 node dev/nova-episode-latency.js
