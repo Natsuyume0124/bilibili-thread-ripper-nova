@@ -271,8 +271,14 @@
     activeTransfers.set(transferId, { at: Date.now(), bps: 0 });
     schedulePublish();
     let received = 0;
+    const controller = new AbortController();
+    const cancel = () => controller.abort(signal.reason);
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+    // From the request to the first byte of the body: a node may also never send headers.
+    const firstByteTimer = setTimeout(() => controller.abort(new DOMException("回放分片首字节超时", "TimeoutError")), FIRST_BYTE_TIMEOUT_MS);
     try {
-      const response = await nativeFetch(host === entry.origin ? url : swapHost(url, host), { credentials: "omit", cache: "no-store", signal });
+      const response = await nativeFetch(host === entry.origin ? url : swapHost(url, host), { credentials: "omit", cache: "no-store", signal: controller.signal });
       if (response.status !== 200 && response.status !== 206) {
         response.body?.cancel?.().catch?.(() => {});
         throw Object.assign(new Error(`回放分片响应异常：HTTP ${response.status}`), { status: response.status });
@@ -280,32 +286,28 @@
       // Nothing here asks for a range, so a 206 is only acceptable when it covers the file.
       const contentRange = rangeCore.parseContentRange(response.headers.get("content-range"));
       if (response.status === 206 && (!contentRange || contentRange.start !== 0 || contentRange.total === null || contentRange.end !== contentRange.total - 1)) {
+        response.body?.cancel?.().catch?.(() => {});
         throw new Error("回放分片只返回了一部分");
       }
       const reader = response.body?.getReader?.();
       const chunks = [];
       let firstByteMs = 0;
       if (reader) {
-        const firstByteTimer = setTimeout(() => reader.cancel(new DOMException("回放分片首字节超时", "TimeoutError")).catch(() => {}), FIRST_BYTE_TIMEOUT_MS);
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (!firstByteMs) {
-              firstByteMs = performance.now() - startedAt;
-              clearTimeout(firstByteTimer);
-              onFirstByte?.();
-            }
-            chunks.push(value);
-            received += value.byteLength;
-            const item = activeTransfers.get(transferId);
-            if (item) {
-              item.bps = received * 1000 / Math.max(1, performance.now() - startedAt);
-              item.at = Date.now();
-            }
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!firstByteMs) {
+            firstByteMs = performance.now() - startedAt;
+            clearTimeout(firstByteTimer);
+            onFirstByte?.();
           }
-        } finally {
-          clearTimeout(firstByteTimer);
+          chunks.push(value);
+          received += value.byteLength;
+          const item = activeTransfers.get(transferId);
+          if (item) {
+            item.bps = received * 1000 / Math.max(1, performance.now() - startedAt);
+            item.at = Date.now();
+          }
         }
       } else {
         const body = new Uint8Array(await response.arrayBuffer());
@@ -314,7 +316,7 @@
         chunks.push(body);
         received = body.byteLength;
       }
-      if (signal?.aborted) throw abortError();
+      if (controller.signal.aborted) throw controller.signal.reason;
       if (received <= 0) throw new Error("回放分片为空");
       const declared = response.status === 206 ? contentRange.total : Number(response.headers.get("content-length"));
       if (Number.isFinite(declared) && declared > 0 && received !== declared) throw new Error(`回放分片长度不对：收到 ${received}，应为 ${declared}`);
@@ -329,6 +331,8 @@
       if (error?.name !== "AbortError" && Number(error?.status) !== 404) entry.pool.failure(host, received);
       throw error;
     } finally {
+      clearTimeout(firstByteTimer);
+      signal.removeEventListener("abort", cancel);
       activeTransfers.delete(transferId);
       schedulePublish();
     }
@@ -474,7 +478,9 @@
     }
   }
 
+  // A download the module cancelled itself (acceleration switched off) has not failed.
   function noteFailure(error) {
+    if (error?.name === "AbortError") return;
     stats.lastError = String(error?.message || error).slice(0, 160);
     stats.lastErrorAt = Math.round(performance.now());
     remember("warn", "segment failed", stats.lastError);
@@ -540,7 +546,8 @@
       try { Object.defineProperty(response, "url", { value: url }); } catch (_error) {}
       return response;
     }, (error) => {
-      if (error?.name === "AbortError" || signal?.aborted) throw error;
+      // Only the page's own abort ends its request; anything else goes to the network.
+      if (signal?.aborted) throw signal.reason || error;
       noteFailure(error);
       return nativeFetch(input, init);
     });

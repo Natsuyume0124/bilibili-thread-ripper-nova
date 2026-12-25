@@ -20,6 +20,15 @@
   // A piece the player is actively waiting for hedges sooner: pieces are one second long
   // and its own buffer is shallow.
   const URGENT_HEDGE_MS = 150;
+  // On a distant route the first byte alone takes longer than those, and a copy started then
+  // only halves the bandwidth of the first. So the wait for a first byte also follows what is
+  // usual on this page, up to this much.
+  const HEDGE_LIMIT_MS = 1200;
+  // Once bytes flow: this long without a new one means the node has stopped, and a transfer
+  // with more than SLOW_REMAINING_MS to go after this long is a slow one.
+  const HEDGE_STALL_MS = 400;
+  const SLOW_REMAINING_MS = 1500;
+  const HEDGE_CHECK_MS = 50;
   const FIRST_BYTE_TIMEOUT_MS = 2500;
   const SEGMENT_TIMEOUT_MS = 8000;
   const CACHE_LIMIT = 32;
@@ -77,6 +86,11 @@
     if (events.length > 60) events.shift();
   }
   let activeTransfers = 0;
+  // How long a first byte usually takes on this page, and whether a copy that was started
+  // because its first try was merely slow is running. There is one such copy at a time:
+  // segments downloaded side by side share the line, so they all look slow together.
+  let usualFirstByteMs = 0;
+  let slowCopyRunning = false;
   // Bytes received in the last second, including transfers shorter than one panel poll.
   const byteBuckets = new Map();
   function recordBytes(count) {
@@ -199,42 +213,52 @@
     });
   }
 
-  async function attemptSegment(ctx, url, host, signal) {
+  // onBytes: told how much has arrived and how much is expected (0 when unknown).
+  async function attemptSegment(ctx, url, host, signal, onBytes = null) {
     const startedAt = performance.now();
     activeTransfers += 1;
     schedulePublish();
     let received = 0;
+    const controller = new AbortController();
+    const cancel = () => controller.abort(signal.reason);
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+    // From the request to the first byte of the body: a node may also never send headers.
+    const firstByteTimer = setTimeout(() => controller.abort(new DOMException("直播分片首字节超时", "TimeoutError")), FIRST_BYTE_TIMEOUT_MS);
     try {
       const response = await nativeFetch(swapHost(url, host), {
         credentials: "omit",
         cache: "no-store",
-        signal
+        signal: controller.signal
       });
       if (response.status !== 200 && response.status !== 206) {
+        response.body?.cancel?.().catch?.(() => {});
         throw Object.assign(new Error(`直播分片响应异常：HTTP ${response.status}`), { status: response.status });
       }
       // Nothing here asks for a range, so a 206 is only acceptable when it covers the file.
       const contentRange = rangeCore.parseContentRange(response.headers.get("content-range"));
       if (response.status === 206 && (!contentRange || contentRange.start !== 0 || contentRange.total === null || contentRange.end !== contentRange.total - 1)) {
+        response.body?.cancel?.().catch?.(() => {});
         throw new Error("直播分片只返回了一部分");
       }
+      const declared = response.status === 206 ? contentRange.total : Number(response.headers.get("content-length"));
       const reader = response.body?.getReader?.();
       const chunks = [];
       let firstByteMs = 0;
       if (reader) {
-        const firstByteTimer = setTimeout(() => reader.cancel(new DOMException("直播分片首字节超时", "TimeoutError")).catch(() => {}), FIRST_BYTE_TIMEOUT_MS);
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
           if (!firstByteMs) {
             firstByteMs = performance.now() - startedAt;
             clearTimeout(firstByteTimer);
+            usualFirstByteMs = usualFirstByteMs ? usualFirstByteMs * 0.7 + firstByteMs * 0.3 : firstByteMs;
           }
           chunks.push(value);
           received += value.byteLength;
           recordBytes(value.byteLength);
+          onBytes?.(received, declared > 0 ? declared : 0);
         }
-        clearTimeout(firstByteTimer);
       } else {
         const body = new Uint8Array(await response.arrayBuffer());
         firstByteMs = performance.now() - startedAt;
@@ -242,9 +266,8 @@
         received = body.byteLength;
         recordBytes(received);
       }
-      if (signal?.aborted) throw new DOMException("已取消", "AbortError");
+      if (controller.signal.aborted) throw controller.signal.reason;
       if (received <= 0) throw new Error("直播分片为空");
-      const declared = response.status === 206 ? contentRange.total : Number(response.headers.get("content-length"));
       if (Number.isFinite(declared) && declared > 0 && received !== declared) throw new Error(`直播分片长度不对：收到 ${received}，应为 ${declared}`);
       const bytes = new Uint8Array(received);
       let offset = 0;
@@ -257,15 +280,63 @@
       if (error?.name !== "AbortError" && Number(error?.status) !== 404) ctx.pool.failure(host, received);
       throw error;
     } finally {
+      clearTimeout(firstByteTimer);
+      signal.removeEventListener("abort", cancel);
       activeTransfers -= 1;
       schedulePublish();
     }
   }
 
-  // One segment: the best node first, a hedge copy on the second-best if the first has not
-  // finished after a short delay (shorter when the player is waiting, longer for a
-  // speculative fetch) or fails. A 404 is never counted against a node: for a speculative
-  // fetch it means the segment is not born yet.
+  // When the second copy of a segment should start: at once when the first fails, when its
+  // first byte is late, when its bytes stop, or when it is slow and no other slow one has a
+  // copy already. A first try that is merely sharing the line with others gets none.
+  function watchFirstTry(delayMs) {
+    const startedAt = performance.now();
+    let firstAt = 0, lastAt = 0, received = 0, expected = 0;
+    let timer = null, open = false, slowCopy = false;
+    let openGate;
+    const due = new Promise((resolve) => { openGate = resolve; });
+    function start() {
+      if (open) return;
+      open = true;
+      clearTimeout(timer);
+      openGate();
+    }
+    function check() {
+      const now = performance.now();
+      if (!received) {
+        if (now - startedAt >= Math.max(delayMs, Math.min(HEDGE_LIMIT_MS, usualFirstByteMs * 2))) return start();
+      } else if (now - lastAt >= Math.max(HEDGE_STALL_MS, usualFirstByteMs * 1.5)) {
+        return start();
+      } else if (!slowCopyRunning && now - firstAt > HEDGE_STALL_MS
+        && (now - firstAt) * Math.max(0, expected - received) / received > SLOW_REMAINING_MS) {
+        slowCopyRunning = slowCopy = true;
+        return start();
+      }
+      timer = setTimeout(check, HEDGE_CHECK_MS);
+    }
+    timer = setTimeout(check, HEDGE_CHECK_MS);
+    return {
+      due,
+      failed: start,
+      onBytes(bytes, total) {
+        lastAt = performance.now();
+        firstAt ||= lastAt;
+        received = bytes;
+        expected = total;
+      },
+      stop() {
+        start();
+        if (slowCopy) slowCopyRunning = false;
+        slowCopy = false;
+      }
+    };
+  }
+
+  // One segment: the best node first, and a copy on the second-best when the first does not
+  // come along (watchFirstTry; sooner when the player is waiting, later for a speculative
+  // fetch). A 404 is never counted against a node: for a speculative fetch it means the
+  // segment is not born yet.
   async function downloadSegment(ctx, url, { speculative = false, urgent = false } = {}) {
     const hosts = ctx.pool.pick(2);
     if (!hosts.length) throw new Error("没有可用直播节点");
@@ -274,21 +345,17 @@
     if (ctx.abort.signal.aborted) dropped();
     else ctx.abort.signal.addEventListener("abort", dropped, { once: true });
     const overall = setTimeout(() => controllers.forEach((c) => c.abort(new DOMException("直播分片总超时", "TimeoutError"))), SEGMENT_TIMEOUT_MS);
-    let primaryFailed = () => {};
-    const primaryFailure = new Promise((resolve) => { primaryFailed = resolve; });
+    const watch = hosts.length > 1 ? watchFirstTry(speculative ? HEDGE_MS * 3 : urgent ? URGENT_HEDGE_MS : HEDGE_MS) : null;
     try {
       const attempts = hosts.map((host, index) => (async () => {
         if (index) {
-          await new Promise((resolve) => {
-            const timer = setTimeout(resolve, speculative ? HEDGE_MS * 3 : urgent ? URGENT_HEDGE_MS : HEDGE_MS);
-            primaryFailure.then(() => { clearTimeout(timer); resolve(); });
-          });
+          await watch.due;
           if (controllers[index].signal.aborted) throw new DOMException("已取消", "AbortError");
         }
         try {
-          return await attemptSegment(ctx, url, host, controllers[index].signal);
+          return await attemptSegment(ctx, url, host, controllers[index].signal, index ? null : watch?.onBytes);
         } catch (error) {
-          if (!index) primaryFailed();
+          if (!index) watch?.failed();
           throw error;
         }
       })());
@@ -299,6 +366,7 @@
       throw aggregate?.errors?.at?.(-1) || aggregate;
     } finally {
       clearTimeout(overall);
+      watch?.stop();
       ctx.abort.signal.removeEventListener("abort", dropped);
     }
   }
@@ -428,11 +496,16 @@
       try { Object.defineProperty(response, "url", { value: url }); } catch (_error) {}
       return response;
     } catch (error) {
-      if (error?.name === "AbortError") throw error;
-      stats.lastError = String(error?.message || error).slice(0, 160);
-      stats.lastErrorAt = Math.round(performance.now());
-      remember("warn", "segment failed", stats.lastError);
-      schedulePublish();
+      // Only the player's own abort ends its request. The module may have cancelled the
+      // download itself (acceleration switched off, another stream); the player still needs
+      // the segment then, and nothing has failed.
+      if (signal?.aborted) throw signal.reason || error;
+      if (error?.name !== "AbortError") {
+        stats.lastError = String(error?.message || error).slice(0, 160);
+        stats.lastErrorAt = Math.round(performance.now());
+        remember("warn", "segment failed", stats.lastError);
+        schedulePublish();
+      }
       return nativeFetch(input, init);
     } finally {
       signal?.removeEventListener("abort", stopWaiting);

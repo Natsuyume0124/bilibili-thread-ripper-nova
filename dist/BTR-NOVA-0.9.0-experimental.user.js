@@ -788,6 +788,35 @@ const chrome = (() => {
   // another try through the exploration slot.
   const MEASUREMENT_TTL_MS = 90000;
 
+  // Shared by the whole page, whatever the file.
+  // Nodes whose last request had no reply at all when it was cancelled. A copy that wins
+  // cancels the hanging first try before any timeout, so the resolver never saw a failure and
+  // kept starting on the same node. It is a hint, not a strike: the viewer may have caused the
+  // cancel by seeking.
+  const SILENT_NODE_MS = 60000;
+  const silentUntil = new Map();
+  const isSilent = (url) => (silentUntil.get(hostOf(url)) || 0) > Date.now();
+  // How fast each node was lately. It only decides who opens the race for a file's header.
+  // Choosing the nodes for media by it made playback far worse whenever the remembered fast
+  // nodes had turned slow since.
+  const NODE_SPEED_TTL_MS = 300000;
+  const NODE_SPEED_LIMIT = 64;
+  const nodeSpeeds = new Map();
+  function rememberNodeSpeed(url, bps, bytes) {
+    const host = hostOf(url);
+    const old = nodeSpeeds.get(host);
+    const now = Date.now();
+    // A small transfer says less about the node than a large one.
+    const weight = 0.35 * Math.min(1, bytes > 0 ? bytes / (256 * 1024) : 1);
+    nodeSpeeds.delete(host);
+    nodeSpeeds.set(host, { at: now, bps: old && now - old.at < NODE_SPEED_TTL_MS ? old.bps * (1 - weight) + bps * weight : bps });
+    if (nodeSpeeds.size > NODE_SPEED_LIMIT) nodeSpeeds.delete(nodeSpeeds.keys().next().value);
+  }
+  function nodeSpeed(url) {
+    const item = nodeSpeeds.get(hostOf(url));
+    return item && Date.now() - item.at < NODE_SPEED_TTL_MS ? item.bps : 0;
+  }
+
   function createResolver(representation, getMode, bans = null, getCustomHosts = null) {
     const health = new Map();
     // What is known about a node's speed, per node and file, without the query. An address
@@ -853,10 +882,12 @@ const chrome = (() => {
 
     function rangeCandidates() {
       const now = Date.now();
-      const pool = urls()
+      const open = urls()
         .filter((url) => (health.get(url)?.blockedUntil || 0) <= now)
         .sort(bySpeed);
-      if (!pool.length) return urls();
+      if (!open.length) return urls();
+      const answering = open.filter((url) => !isSilent(url));
+      const pool = answering.length ? answering : open;
       const firstRange = mediaRangeCount === 0;
       const width = Math.min(firstRange ? pool.length : 6, pool.length);
       let selected;
@@ -893,12 +924,20 @@ const chrome = (() => {
       const backup = representation?.backupUrl || representation?.backup_url || representation?.backup_url_list || [];
       // The first request also races the addresses Bilibili handed out, except in the custom
       // mode, which keeps to the picked servers.
-      const originals = customServers(getMode?.(), getCustomHosts?.()).length ? [] : [primary, ...(Array.isArray(backup) ? backup : [])]
+      const custom = customServers(getMode?.(), getCustomHosts?.()).length > 0;
+      const originals = custom ? [] : [primary, ...(Array.isArray(backup) ? backup : [])]
         .map(safeMediaUrl)
         .filter(Boolean);
       const candidates = unbanned([...originals, ...allUrls()]
         .filter((url, index, all) => all.indexOf(url) === index))
         .filter((url) => (health.get(url)?.blockedUntil || 0) <= now);
+      if (!custom) {
+        candidates.sort((a, b) => Number(isSilent(a)) - Number(isSilent(b)) || nodeSpeed(b) - nodeSpeed(a));
+        // A new file may be on no node but the one Bilibili named first, so that one is
+        // always among the first to be asked.
+        const index = candidates.indexOf(originals[0]);
+        if (index > 2) candidates.splice(2, 0, ...candidates.splice(index, 1));
+      }
       return candidates.slice(0, 8);
     }
 
@@ -906,11 +945,13 @@ const chrome = (() => {
       const now = Date.now();
       return urls()
         .filter((url) => (health.get(url)?.blockedUntil || 0) <= now)
-        .sort(bySpeed);
+        .sort((a, b) => Number(isSilent(a)) - Number(isSilent(b)) || bySpeed(a, b));
     }
 
-    function success(url, bps) {
+    function success(url, bps, bytes) {
       bans?.success?.(url);
+      silentUntil.delete(hostOf(url));
+      if (bps > 0) rememberNodeSpeed(url, bps, bytes);
       const old = measurement(url) || {};
       const now = Date.now();
       const measured = bps > 0;
@@ -926,14 +967,21 @@ const chrome = (() => {
 
     // The speed of a transfer that was cut off before its end. It says how fast the node is
     // and nothing more: the address has not proven itself, and earlier failures stay.
-    function sample(url, bps) {
+    function sample(url, bps, bytes) {
       if (!(bps > 0)) return;
+      silentUntil.delete(hostOf(url));
+      rememberNodeSpeed(url, bps, bytes);
       const old = measurement(url) || {};
       routes.set(routeOf(url), {
         lastSuccessAt: old.lastSuccessAt || 0,
         lastMeasuredAt: Date.now(),
         bps: old.bps ? old.bps * 0.65 + bps * 0.35 : bps
       });
+    }
+
+    // A request to this node was cancelled after a good while without any reply.
+    function silent(url) {
+      silentUntil.set(hostOf(url), Date.now() + SILENT_NODE_MS);
     }
 
     function failure(url, error, receivedBytes = 0) {
@@ -968,7 +1016,7 @@ const chrome = (() => {
     // The measured download speed of an address, for weighting piece assignments. 0 when
     // there is none or it has gone stale.
     const speed = (url) => (measuredNow(url) ? measurement(url)?.bps || 0 : 0);
-    return Object.freeze({ allows, failure, ordered, rangeCandidates, rescueCandidates, sample, speed, startupCandidates, status, success, urls });
+    return Object.freeze({ allows, failure, isSilent, ordered, rangeCandidates, rescueCandidates, sample, silent, speed, startupCandidates, status, success, urls });
   }
 
   root.__BILI_CDN_RESOLVER_FACTORY__ = Object.freeze({
@@ -1125,9 +1173,20 @@ const chrome = (() => {
   // Priority an ordinary request with a playback deadline gains per millisecond of waiting:
   // 20 (a hedge copy's boost) in 0.9 s.
   const QUEUE_AGING_PER_MS = 20 / 900;
+  // While playback needs a request within FOCUS_WINDOW_MS, ordinary ones needed more than
+  // FOCUS_GAP_MS after it are held back; held requests are looked at again every
+  // FOCUS_RECHECK_MS.
+  const FOCUS_WINDOW_MS = 8000;
+  const FOCUS_GAP_MS = 1000;
+  const FOCUS_RECHECK_MS = 200;
   // A shorter transfer is mostly round trip. The tail of a resumed piece can be a few KiB,
   // and counting it would mark down the very node that came to the rescue.
   const SPEED_SAMPLE_MIN_BYTES = 48 * 1024;
+  // When each copy of a file's header or index is requested. The later ones only matter when
+  // the first nodes do not answer: the first reply stops the rest from ever starting.
+  const HEADER_RACE_DELAYS_MS = Object.freeze([0, 120, 300, 700, 1100, 1500]);
+  // A request cancelled after this long without any reply marks its node as silent.
+  const SILENT_AFTER_MS = 1000;
 
   function abortError(reason) {
     if (reason instanceof Error || reason instanceof DOMException) return reason;
@@ -1140,6 +1199,10 @@ const chrome = (() => {
       this.active = 0;
       this.queue = [];
       this.sequence = 0;
+      // Requests under way that playback has a deadline for, and the timer that looks at the
+      // held ones again.
+      this.running = new Set();
+      this.recheck = null;
     }
 
     setLimit(limit) {
@@ -1152,44 +1215,72 @@ const chrome = (() => {
     }
 
     drainQueue() {
-      while (this.active < this.limit && this.queue.length) {
-        const now = performance.now();
-        const urgency = entry => {
-          // Read again at every pass: the player's deadline moves with the playhead and the
-          // playback rate, and a queued piece may have become due while it waited.
-          const deadlineAt = entry.deadline ? entry.deadline() : entry.deadlineAt;
-          if (!Number.isFinite(deadlineAt)) return 0;
-          const remaining = deadlineAt - now;
-          if (remaining <= 0) return 12;
-          if (remaining <= 750) return 9;
-          if (remaining <= 2000) return 6;
-          return 0;
-        };
-        // A bounded, recomputed boost prevents overdue primaries from sitting behind
-        // prefetch work without turning the queue back into strict deadline ordering. A
-        // request with a deadline also gains priority while it waits, so a piece queued long
-        // ago is not passed over again and again by newer ones of a slightly higher priority;
-        // requests without one (compatibility mode, the desktop client) keep the fixed order.
-        // Sorting inside the class keeps the startup probe, init and index, and then the
-        // startup pieces, ahead of ordinary media whatever the boosts add up to.
-        const rank = entry => entry.priority + urgency(entry)
-          + (entry.ages ? (now - entry.queuedAt) * QUEUE_AGING_PER_MS : 0);
-        this.queue.sort((a, b) => a.queueClass - b.queueClass || rank(b) - rank(a)
-          || a.sequence - b.sequence);
-        const entry = this.queue.shift();
-        entry.signal?.removeEventListener("abort", entry.cancel);
-        if (entry.signal?.aborted) {
-          entry.reject(abortError(entry.signal.reason));
-          continue;
+      if (!this.queue.length) { this.cancelRecheck(); return; }
+      if (this.active >= this.limit) return;
+      const now = performance.now();
+      // Read again at every pass: the player's deadline moves with the playhead and the
+      // playback rate, and a queued piece may have become due while it waited.
+      let first = Infinity;
+      for (const entries of [this.queue, this.running]) {
+        for (const entry of entries) {
+          entry.dueAt = entry.deadline ? entry.deadline() : entry.deadlineAt;
+          if (entry.dueAt < first) first = entry.dueAt;
         }
-        this.active += 1;
-        entry.resolve(() => {
-          if (entry.released) return;
-          entry.released = true;
-          this.active = Math.max(0, this.active - 1);
-          this.drain();
-        });
       }
+      // A bounded, recomputed boost prevents overdue primaries from sitting behind
+      // prefetch work without turning the queue back into strict deadline ordering. A
+      // request with a deadline also gains priority while it waits, so a piece queued long
+      // ago is not passed over again and again by newer ones of a slightly higher priority;
+      // requests without one (compatibility mode, the desktop client) keep the fixed order.
+      // Sorting inside the class keeps the startup probe, init and index, and then the
+      // startup pieces, ahead of ordinary media whatever the boosts add up to.
+      for (const entry of this.queue) {
+        const remaining = entry.dueAt - now;
+        const urgency = remaining <= 0 ? 12 : remaining <= 750 ? 9 : remaining <= 2000 ? 6 : 0;
+        entry.rank = entry.priority + urgency + (entry.ages ? (now - entry.queuedAt) * QUEUE_AGING_PER_MS : 0);
+      }
+      this.queue.sort((a, b) => a.queueClass - b.queueClass || b.rank - a.rank || a.sequence - b.sequence);
+      // While playback needs something soon, pieces of later segments wait even though a
+      // connection is free: every transfer takes its share of the line, and on a slow one
+      // they would hold up the very segment the viewer is waiting for.
+      const focused = first - now < FOCUS_WINDOW_MS;
+      const held = (entry) => focused && entry.ages && entry.dueAt > first + FOCUS_GAP_MS;
+      const waiting = [];
+      for (const entry of this.queue) {
+        if (this.active >= this.limit || held(entry)) waiting.push(entry);
+        else this.start(entry);
+      }
+      this.queue = waiting;
+      if (!waiting.length) this.cancelRecheck();
+      // Nothing may finish for a while, and the deadlines move with playback meanwhile.
+      else if (this.active < this.limit) {
+        this.recheck ??= setTimeout(() => {
+          this.recheck = null;
+          this.drain();
+        }, FOCUS_RECHECK_MS);
+      }
+    }
+
+    cancelRecheck() {
+      clearTimeout(this.recheck);
+      this.recheck = null;
+    }
+
+    start(entry) {
+      entry.signal?.removeEventListener("abort", entry.cancel);
+      if (entry.signal?.aborted) {
+        entry.reject(abortError(entry.signal.reason));
+        return;
+      }
+      this.active += 1;
+      if (Number.isFinite(entry.dueAt)) this.running.add(entry);
+      entry.resolve(() => {
+        if (entry.released) return;
+        entry.released = true;
+        this.running.delete(entry);
+        this.active = Math.max(0, this.active - 1);
+        this.drain();
+      });
     }
 
     // deadline: a function giving the clock time playback needs this request, or null; the
@@ -1214,6 +1305,7 @@ const chrome = (() => {
           const index = this.queue.indexOf(entry);
           if (index < 0) return;
           this.queue.splice(index, 1);
+          if (!this.queue.length) this.cancelRecheck();
           signal.removeEventListener("abort", entry.cancel);
           reject(abortError(signal.reason));
         };
@@ -1760,7 +1852,7 @@ const chrome = (() => {
         const elapsedMs = Math.max(1, performance.now() - startedAt);
         recordMeter(bytes.byteLength, elapsedMs);
         // The node answered either way; only a large enough transfer says how fast it is.
-        resolver.success(url, bytes.byteLength >= SPEED_SAMPLE_MIN_BYTES ? bytes.byteLength * 1000 / elapsedMs : 0);
+        resolver.success(url, bytes.byteLength >= SPEED_SAMPLE_MIN_BYTES ? bytes.byteLength * 1000 / elapsedMs : 0, bytes.byteLength);
         report({ phase: "done", id: transferId });
         return { bytes, total: contentRange.total, url };
       } catch (error) {
@@ -1771,8 +1863,9 @@ const chrome = (() => {
         // pieces are always finished by a faster copy first, and an unmeasured node only ever
         // gets trial pieces.
         if (canceled && received.bytes >= SPEED_SAMPLE_MIN_BYTES && typeof resolver.sample === "function") {
-          resolver.sample(url, received.bytes * 1000 / Math.max(1, performance.now() - startedAt));
+          resolver.sample(url, received.bytes * 1000 / Math.max(1, performance.now() - startedAt), received.bytes);
         }
+        if (canceled && attemptFirstByteMs === null && performance.now() - startedAt >= SILENT_AFTER_MS) resolver.silent?.(url);
         // Received bytes tell a dead node (0 KiB) apart from a transfer that stalled midway.
         resolver.failure(url, error, received.bytes);
         if (settings.autoConcurrency) {
@@ -1838,9 +1931,11 @@ const chrome = (() => {
         .filter((url) => !rotatedPreferred.includes(url));
       if (typeof resolver.speed === "function") {
         // The copies after the first go to the fastest known nodes, wherever they were
-        // listed: a hedge that lands on the slowest node saves nothing.
+        // listed: a hedge that lands on the slowest node saves nothing. One that has just
+        // stopped answering comes last, however fast it was before.
+        const silent = (url) => Number(Boolean(resolver.isSilent?.(url)));
         const rest = [...rotatedPreferred.slice(1), ...rescue]
-          .sort((left, right) => resolver.speed(right) - resolver.speed(left));
+          .sort((left, right) => silent(left) - silent(right) || resolver.speed(right) - resolver.speed(left));
         const candidates = rotatedPreferred.length ? [rotatedPreferred[0], ...rest] : rest;
         for (const url of resolver.ordered(piece.index)) {
           if (!candidates.includes(url)) candidates.push(url);
@@ -2064,7 +2159,7 @@ const chrome = (() => {
           winner = await Promise.any(candidates.map((url, index) => delayedAttempt(
             piece,
             url,
-            index === 0 ? 0 : index === 1 ? 120 : 300,
+            HEADER_RACE_DELAYS_MS[index],
             options.signal,
             options.kind || "meta",
             resolver,
@@ -2185,7 +2280,7 @@ const chrome = (() => {
       const startedAt = performance.now();
       let lastError = null;
       // The addresses that just failed are backing off by the next round, so each round
-      // moves on to the next three.
+      // moves on to the next ones.
       for (let round = 0; round < PIECE_ROUNDS; round += 1) {
         if (round) {
           if (performance.now() - startedAt > PIECE_RETRY_WINDOW_MS) break;
@@ -2193,8 +2288,8 @@ const chrome = (() => {
         }
         let candidates = (typeof resolver.startupCandidates === "function" ? resolver.startupCandidates() : resolver.urls())
           .filter((url, index, all) => all.indexOf(url) === index)
-          .slice(0, 3);
-        if (!candidates.length && round) candidates = resolver.ordered(round).slice(0, 3);
+          .slice(0, HEADER_RACE_DELAYS_MS.length);
+        if (!candidates.length && round) candidates = resolver.ordered(round).slice(0, HEADER_RACE_DELAYS_MS.length);
         if (!candidates.length) break;
         try {
           const winner = await startupAttempt(piece, candidates, resolver, options);
@@ -12119,6 +12214,15 @@ var __btrRegionControl = null;
   // A piece the player is actively waiting for hedges sooner: pieces are one second long
   // and its own buffer is shallow.
   const URGENT_HEDGE_MS = 150;
+  // On a distant route the first byte alone takes longer than those, and a copy started then
+  // only halves the bandwidth of the first. So the wait for a first byte also follows what is
+  // usual on this page, up to this much.
+  const HEDGE_LIMIT_MS = 1200;
+  // Once bytes flow: this long without a new one means the node has stopped, and a transfer
+  // with more than SLOW_REMAINING_MS to go after this long is a slow one.
+  const HEDGE_STALL_MS = 400;
+  const SLOW_REMAINING_MS = 1500;
+  const HEDGE_CHECK_MS = 50;
   const FIRST_BYTE_TIMEOUT_MS = 2500;
   const SEGMENT_TIMEOUT_MS = 8000;
   const CACHE_LIMIT = 32;
@@ -12176,6 +12280,11 @@ var __btrRegionControl = null;
     if (events.length > 60) events.shift();
   }
   let activeTransfers = 0;
+  // How long a first byte usually takes on this page, and whether a copy that was started
+  // because its first try was merely slow is running. There is one such copy at a time:
+  // segments downloaded side by side share the line, so they all look slow together.
+  let usualFirstByteMs = 0;
+  let slowCopyRunning = false;
   // Bytes received in the last second, including transfers shorter than one panel poll.
   const byteBuckets = new Map();
   function recordBytes(count) {
@@ -12298,42 +12407,52 @@ var __btrRegionControl = null;
     });
   }
 
-  async function attemptSegment(ctx, url, host, signal) {
+  // onBytes: told how much has arrived and how much is expected (0 when unknown).
+  async function attemptSegment(ctx, url, host, signal, onBytes = null) {
     const startedAt = performance.now();
     activeTransfers += 1;
     schedulePublish();
     let received = 0;
+    const controller = new AbortController();
+    const cancel = () => controller.abort(signal.reason);
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+    // From the request to the first byte of the body: a node may also never send headers.
+    const firstByteTimer = setTimeout(() => controller.abort(new DOMException("直播分片首字节超时", "TimeoutError")), FIRST_BYTE_TIMEOUT_MS);
     try {
       const response = await nativeFetch(swapHost(url, host), {
         credentials: "omit",
         cache: "no-store",
-        signal
+        signal: controller.signal
       });
       if (response.status !== 200 && response.status !== 206) {
+        response.body?.cancel?.().catch?.(() => {});
         throw Object.assign(new Error(`直播分片响应异常：HTTP ${response.status}`), { status: response.status });
       }
       // Nothing here asks for a range, so a 206 is only acceptable when it covers the file.
       const contentRange = rangeCore.parseContentRange(response.headers.get("content-range"));
       if (response.status === 206 && (!contentRange || contentRange.start !== 0 || contentRange.total === null || contentRange.end !== contentRange.total - 1)) {
+        response.body?.cancel?.().catch?.(() => {});
         throw new Error("直播分片只返回了一部分");
       }
+      const declared = response.status === 206 ? contentRange.total : Number(response.headers.get("content-length"));
       const reader = response.body?.getReader?.();
       const chunks = [];
       let firstByteMs = 0;
       if (reader) {
-        const firstByteTimer = setTimeout(() => reader.cancel(new DOMException("直播分片首字节超时", "TimeoutError")).catch(() => {}), FIRST_BYTE_TIMEOUT_MS);
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
           if (!firstByteMs) {
             firstByteMs = performance.now() - startedAt;
             clearTimeout(firstByteTimer);
+            usualFirstByteMs = usualFirstByteMs ? usualFirstByteMs * 0.7 + firstByteMs * 0.3 : firstByteMs;
           }
           chunks.push(value);
           received += value.byteLength;
           recordBytes(value.byteLength);
+          onBytes?.(received, declared > 0 ? declared : 0);
         }
-        clearTimeout(firstByteTimer);
       } else {
         const body = new Uint8Array(await response.arrayBuffer());
         firstByteMs = performance.now() - startedAt;
@@ -12341,9 +12460,8 @@ var __btrRegionControl = null;
         received = body.byteLength;
         recordBytes(received);
       }
-      if (signal?.aborted) throw new DOMException("已取消", "AbortError");
+      if (controller.signal.aborted) throw controller.signal.reason;
       if (received <= 0) throw new Error("直播分片为空");
-      const declared = response.status === 206 ? contentRange.total : Number(response.headers.get("content-length"));
       if (Number.isFinite(declared) && declared > 0 && received !== declared) throw new Error(`直播分片长度不对：收到 ${received}，应为 ${declared}`);
       const bytes = new Uint8Array(received);
       let offset = 0;
@@ -12356,15 +12474,63 @@ var __btrRegionControl = null;
       if (error?.name !== "AbortError" && Number(error?.status) !== 404) ctx.pool.failure(host, received);
       throw error;
     } finally {
+      clearTimeout(firstByteTimer);
+      signal.removeEventListener("abort", cancel);
       activeTransfers -= 1;
       schedulePublish();
     }
   }
 
-  // One segment: the best node first, a hedge copy on the second-best if the first has not
-  // finished after a short delay (shorter when the player is waiting, longer for a
-  // speculative fetch) or fails. A 404 is never counted against a node: for a speculative
-  // fetch it means the segment is not born yet.
+  // When the second copy of a segment should start: at once when the first fails, when its
+  // first byte is late, when its bytes stop, or when it is slow and no other slow one has a
+  // copy already. A first try that is merely sharing the line with others gets none.
+  function watchFirstTry(delayMs) {
+    const startedAt = performance.now();
+    let firstAt = 0, lastAt = 0, received = 0, expected = 0;
+    let timer = null, open = false, slowCopy = false;
+    let openGate;
+    const due = new Promise((resolve) => { openGate = resolve; });
+    function start() {
+      if (open) return;
+      open = true;
+      clearTimeout(timer);
+      openGate();
+    }
+    function check() {
+      const now = performance.now();
+      if (!received) {
+        if (now - startedAt >= Math.max(delayMs, Math.min(HEDGE_LIMIT_MS, usualFirstByteMs * 2))) return start();
+      } else if (now - lastAt >= Math.max(HEDGE_STALL_MS, usualFirstByteMs * 1.5)) {
+        return start();
+      } else if (!slowCopyRunning && now - firstAt > HEDGE_STALL_MS
+        && (now - firstAt) * Math.max(0, expected - received) / received > SLOW_REMAINING_MS) {
+        slowCopyRunning = slowCopy = true;
+        return start();
+      }
+      timer = setTimeout(check, HEDGE_CHECK_MS);
+    }
+    timer = setTimeout(check, HEDGE_CHECK_MS);
+    return {
+      due,
+      failed: start,
+      onBytes(bytes, total) {
+        lastAt = performance.now();
+        firstAt ||= lastAt;
+        received = bytes;
+        expected = total;
+      },
+      stop() {
+        start();
+        if (slowCopy) slowCopyRunning = false;
+        slowCopy = false;
+      }
+    };
+  }
+
+  // One segment: the best node first, and a copy on the second-best when the first does not
+  // come along (watchFirstTry; sooner when the player is waiting, later for a speculative
+  // fetch). A 404 is never counted against a node: for a speculative fetch it means the
+  // segment is not born yet.
   async function downloadSegment(ctx, url, { speculative = false, urgent = false } = {}) {
     const hosts = ctx.pool.pick(2);
     if (!hosts.length) throw new Error("没有可用直播节点");
@@ -12373,21 +12539,17 @@ var __btrRegionControl = null;
     if (ctx.abort.signal.aborted) dropped();
     else ctx.abort.signal.addEventListener("abort", dropped, { once: true });
     const overall = setTimeout(() => controllers.forEach((c) => c.abort(new DOMException("直播分片总超时", "TimeoutError"))), SEGMENT_TIMEOUT_MS);
-    let primaryFailed = () => {};
-    const primaryFailure = new Promise((resolve) => { primaryFailed = resolve; });
+    const watch = hosts.length > 1 ? watchFirstTry(speculative ? HEDGE_MS * 3 : urgent ? URGENT_HEDGE_MS : HEDGE_MS) : null;
     try {
       const attempts = hosts.map((host, index) => (async () => {
         if (index) {
-          await new Promise((resolve) => {
-            const timer = setTimeout(resolve, speculative ? HEDGE_MS * 3 : urgent ? URGENT_HEDGE_MS : HEDGE_MS);
-            primaryFailure.then(() => { clearTimeout(timer); resolve(); });
-          });
+          await watch.due;
           if (controllers[index].signal.aborted) throw new DOMException("已取消", "AbortError");
         }
         try {
-          return await attemptSegment(ctx, url, host, controllers[index].signal);
+          return await attemptSegment(ctx, url, host, controllers[index].signal, index ? null : watch?.onBytes);
         } catch (error) {
-          if (!index) primaryFailed();
+          if (!index) watch?.failed();
           throw error;
         }
       })());
@@ -12398,6 +12560,7 @@ var __btrRegionControl = null;
       throw aggregate?.errors?.at?.(-1) || aggregate;
     } finally {
       clearTimeout(overall);
+      watch?.stop();
       ctx.abort.signal.removeEventListener("abort", dropped);
     }
   }
@@ -12527,11 +12690,16 @@ var __btrRegionControl = null;
       try { Object.defineProperty(response, "url", { value: url }); } catch (_error) {}
       return response;
     } catch (error) {
-      if (error?.name === "AbortError") throw error;
-      stats.lastError = String(error?.message || error).slice(0, 160);
-      stats.lastErrorAt = Math.round(performance.now());
-      remember("warn", "segment failed", stats.lastError);
-      schedulePublish();
+      // Only the player's own abort ends its request. The module may have cancelled the
+      // download itself (acceleration switched off, another stream); the player still needs
+      // the segment then, and nothing has failed.
+      if (signal?.aborted) throw signal.reason || error;
+      if (error?.name !== "AbortError") {
+        stats.lastError = String(error?.message || error).slice(0, 160);
+        stats.lastErrorAt = Math.round(performance.now());
+        remember("warn", "segment failed", stats.lastError);
+        schedulePublish();
+      }
       return nativeFetch(input, init);
     } finally {
       signal?.removeEventListener("abort", stopWaiting);
@@ -12924,8 +13092,14 @@ var __btrRegionControl = null;
     activeTransfers.set(transferId, { at: Date.now(), bps: 0 });
     schedulePublish();
     let received = 0;
+    const controller = new AbortController();
+    const cancel = () => controller.abort(signal.reason);
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+    // From the request to the first byte of the body: a node may also never send headers.
+    const firstByteTimer = setTimeout(() => controller.abort(new DOMException("回放分片首字节超时", "TimeoutError")), FIRST_BYTE_TIMEOUT_MS);
     try {
-      const response = await nativeFetch(host === entry.origin ? url : swapHost(url, host), { credentials: "omit", cache: "no-store", signal });
+      const response = await nativeFetch(host === entry.origin ? url : swapHost(url, host), { credentials: "omit", cache: "no-store", signal: controller.signal });
       if (response.status !== 200 && response.status !== 206) {
         response.body?.cancel?.().catch?.(() => {});
         throw Object.assign(new Error(`回放分片响应异常：HTTP ${response.status}`), { status: response.status });
@@ -12933,32 +13107,28 @@ var __btrRegionControl = null;
       // Nothing here asks for a range, so a 206 is only acceptable when it covers the file.
       const contentRange = rangeCore.parseContentRange(response.headers.get("content-range"));
       if (response.status === 206 && (!contentRange || contentRange.start !== 0 || contentRange.total === null || contentRange.end !== contentRange.total - 1)) {
+        response.body?.cancel?.().catch?.(() => {});
         throw new Error("回放分片只返回了一部分");
       }
       const reader = response.body?.getReader?.();
       const chunks = [];
       let firstByteMs = 0;
       if (reader) {
-        const firstByteTimer = setTimeout(() => reader.cancel(new DOMException("回放分片首字节超时", "TimeoutError")).catch(() => {}), FIRST_BYTE_TIMEOUT_MS);
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (!firstByteMs) {
-              firstByteMs = performance.now() - startedAt;
-              clearTimeout(firstByteTimer);
-              onFirstByte?.();
-            }
-            chunks.push(value);
-            received += value.byteLength;
-            const item = activeTransfers.get(transferId);
-            if (item) {
-              item.bps = received * 1000 / Math.max(1, performance.now() - startedAt);
-              item.at = Date.now();
-            }
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!firstByteMs) {
+            firstByteMs = performance.now() - startedAt;
+            clearTimeout(firstByteTimer);
+            onFirstByte?.();
           }
-        } finally {
-          clearTimeout(firstByteTimer);
+          chunks.push(value);
+          received += value.byteLength;
+          const item = activeTransfers.get(transferId);
+          if (item) {
+            item.bps = received * 1000 / Math.max(1, performance.now() - startedAt);
+            item.at = Date.now();
+          }
         }
       } else {
         const body = new Uint8Array(await response.arrayBuffer());
@@ -12967,7 +13137,7 @@ var __btrRegionControl = null;
         chunks.push(body);
         received = body.byteLength;
       }
-      if (signal?.aborted) throw abortError();
+      if (controller.signal.aborted) throw controller.signal.reason;
       if (received <= 0) throw new Error("回放分片为空");
       const declared = response.status === 206 ? contentRange.total : Number(response.headers.get("content-length"));
       if (Number.isFinite(declared) && declared > 0 && received !== declared) throw new Error(`回放分片长度不对：收到 ${received}，应为 ${declared}`);
@@ -12982,6 +13152,8 @@ var __btrRegionControl = null;
       if (error?.name !== "AbortError" && Number(error?.status) !== 404) entry.pool.failure(host, received);
       throw error;
     } finally {
+      clearTimeout(firstByteTimer);
+      signal.removeEventListener("abort", cancel);
       activeTransfers.delete(transferId);
       schedulePublish();
     }
@@ -13127,7 +13299,9 @@ var __btrRegionControl = null;
     }
   }
 
+  // A download the module cancelled itself (acceleration switched off) has not failed.
   function noteFailure(error) {
+    if (error?.name === "AbortError") return;
     stats.lastError = String(error?.message || error).slice(0, 160);
     stats.lastErrorAt = Math.round(performance.now());
     remember("warn", "segment failed", stats.lastError);
@@ -13193,7 +13367,8 @@ var __btrRegionControl = null;
       try { Object.defineProperty(response, "url", { value: url }); } catch (_error) {}
       return response;
     }, (error) => {
-      if (error?.name === "AbortError" || signal?.aborted) throw error;
+      // Only the page's own abort ends its request; anything else goes to the network.
+      if (signal?.aborted) throw signal.reason || error;
       noteFailure(error);
       return nativeFetch(input, init);
     });
