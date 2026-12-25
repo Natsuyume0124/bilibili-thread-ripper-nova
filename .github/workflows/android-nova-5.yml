@@ -1,0 +1,35 @@
+name: Publish PiliPlus NOVA 2.2.1.nova.5
+on:
+  push:
+    branches: [main]
+    paths:
+      - android/PiliPlus-NOVA-2.2.1.nova.5-arm64-v8a.zip
+permissions:
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'Natsuyume0124/bilibili-thread-ripper-nova'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the signed package and corresponding source
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=PiliPlus-NOVA-2.2.1.nova.5
+          for file in "$base-arm64-v8a.zip" "$base-source.zip"; do
+            curl --fail --location --retry 4 --retry-all-errors --output "$file" "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/android/$file"
+          done
+          echo "d63d3cdfcd80523f52de9eeca350334391d0105b2db42e81bdbe15252579ef1a  $base-arm64-v8a.zip" | sha256sum --check
+          unzip -p "$base-arm64-v8a.zip" "$base-arm64-v8a.apk" > "$base-arm64-v8a.apk"
+          echo "18eb9f0185434413fe880227f097e02216b7eb92a4aac35c5d84e30f592b429c  $base-arm64-v8a.apk" > SHA256SUMS
+          echo "cfe5b9faec6eb17a7063893c6dcb2125f9a00cac5691f7178effa10adde45ea6  $base-source.zip" >> SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - name: Publish the verified artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create android-2.2.1.nova.5 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title 'PiliPlus NOVA 2.2.1.nova.5 · Android ARM64' \
+            --notes '新增番劇地區選擇、Rust 分段下載核心和 App 內更新。nova.4 可從「關於」點版本號檢查更新。較早版本請下載 arm64-v8a.apk 覆蓋安裝。番劇代理預設關閉，使用第三方服務，可能失效，仍需具備播放權限。完整對應原始碼與建置說明見 source.zip，沿用 GPL v3。' \
+            PiliPlus-NOVA-2.2.1.nova.5-arm64-v8a.apk PiliPlus-NOVA-2.2.1.nova.5-source.zip SHA256SUMS
