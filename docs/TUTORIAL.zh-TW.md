@@ -129,8 +129,9 @@ Firefox 和 Safari 不支援這個擴充功能。
 
 ### 回退到舊版
 
-新版有問題時，可以裝回舊版。所有舊版都在 README 的[歷史版本](../README.md#歷史版本回退用)表格裡。
+新版有問題時，可以裝回舊版。可從首頁的[網頁版歷代更新](../README.md#網頁版歷代更新)選擇指定版本。若要長期保留舊版，請先關閉該腳本的自動更新。
 
+- **退回 NOVA 0.8.2**。若只想保留起播優化和從頭播放，可[安裝 0.8.2](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.2-experimental.user.js)。這個版本沒有 NOVA 的自動更新網址。
 - **退回 NOVA 0.8.1**。若連線較慢且遇到頻繁重試，可[安裝 0.8.1](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.1-experimental.user.js) 並確認「降級」。這一版仍有「每支影片從頭播放」。
 - **退回 NOVA 0.8.0 或 0.7.3**。選擇 [0.8.0](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.0-experimental.user.js) 或 [0.7.3](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.7.3-experimental.user.js)，在 Tampermonkey 確認「降級」。舊版沒有「每支影片從頭播放」。要回到 0.8.3，請按[安裝連結](#2-安裝腳本)重新更新。
 - **改用 2026.10.8.0-fork 穩定版**：它是另一支腳本。安裝後，到 Tampermonkey 管理面板把「BTR NOVA Experimental」**停用**，兩個不要同時開。

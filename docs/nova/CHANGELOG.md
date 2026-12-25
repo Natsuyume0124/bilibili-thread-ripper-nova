@@ -1,4 +1,143 @@
-# NOVA experimental checkpoints
+# NOVA 歷代版本紀錄
+
+[專案首頁](../../README.md) · [Android 版本紀錄](#android-版本紀錄) · [網頁版版本紀錄](#網頁版版本紀錄) · [早期開發紀錄](#早期開發紀錄) · [工程紀錄原文](#nova-experimental-checkpoints)
+
+標示「本機測試版」的版本用來說明功能演進，沒有公開下載檔。Android 和網頁版的更新通道彼此獨立。
+
+## Android 版本紀錄
+
+PiliPlus NOVA 採用獨立套件與簽章。從 0.8.4 開始，App 與網頁版採用相同的版本命名方式，兩邊各自發布。Android 更新時會檢查遞增的建置號碼，所以從 `nova.5`（10005）安裝 `0.8.4-beta.2`（10007）屬於升級。
+
+### 0.8.4-beta.2 · 繁中介面與關於頁
+
+**公開測試版 · 10007**　[發行頁](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.4-beta.2) · [APK](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4-beta.2/PiliPlus-NOVA-0.8.4-beta.2-arm64-v8a.apk) · [對應原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4-beta.2/PiliPlus-NOVA-0.8.4-beta.2-source.zip) · [SHA-256](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4-beta.2/SHA256SUMS)
+
+- 將 Flutter 介面語系切換為台灣繁體中文。首頁、播放器、搜尋、設定、下載及常用提示改用「影片」「畫質」「快取」等用語，影片標題、留言、彈幕和部分伺服器提示保留原文。
+- 「設定 → 關於」顯示版本、建置號碼與測試版標記。可以複製版本資訊、檢查更新，或直接切換「接收測試版更新」。這個開關和「其他設定」共用同一筆偏好。
+- 版本紀錄、下載和問題回報連到 NOVA 專案。另列 PiliPlus 上游版本、原始碼與開放原始碼授權。
+- 151 項 Flutter 測試通過，包含窄螢幕、放大文字與更新選擇。已用 beta.1 更新程式下載並核對公開 APK，也已完成 **beta.1 → beta.2 實機 OTA**。未開啟測試通道時會略過這個版本。
+
+### 0.8.4-beta.1 · 自動判斷番劇地區與測試版更新
+
+**本機測試版 · 10006**　首次採用新版本號，功能已收錄於 beta.2。
+
+- 「番劇地區解鎖」新增「自動判斷」。沒有可用紀錄時先直連，收到明確的地區限制才依序嘗試大陸、港澳台。一般連線逾時、登入、會員、付費、試看或 DRM 提示不會觸發新路線。
+- 播放時間開始前進才記住成功的代理，依同一季和目前網路保留 24 小時。路線失效會回到直連，換網路後重新判斷。手動指定地區與關閉選項仍保留。
+- 新增「接收測試版更新」，預設關閉。開啟後可收到較新的 GitHub 預發版。同版號正式版優先於 Beta，關閉開關也不會降版。
+
+### 2.2.1.nova.5 · 手動選擇番劇地區
+
+**正式版 · 10005**　[發行頁](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-2.2.1.nova.5) · [APK](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-2.2.1.nova.5/PiliPlus-NOVA-2.2.1.nova.5-arm64-v8a.apk) · [對應原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-2.2.1.nova.5/PiliPlus-NOVA-2.2.1.nova.5-source.zip) · [SHA-256](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-2.2.1.nova.5/SHA256SUMS)
+
+- 番劇封面與播放頁右上角的「⋮」新增「番劇地區解鎖」。可選關閉、大陸或港澳台。按「套用並播放」重新取得當集清單，即使畫面只剩封面也能操作。
+- 選擇會保留到下一集。App 只對番劇清單使用選定的第三方代理，影音分段、登入、搜尋與更新不走這條路線。與 App 系統代理衝突時會提示先關閉其中一項。
+- 首次公開提供 nova.4 的 Rust 核心、播放頁快捷開關及 App 內更新。此版只接收正式版，加入 Beta 需先手動安裝較新的測試 APK。
+
+### 2.2.1.nova.4 · Rust 下載核心與 OTA
+
+**本機測試版 · 10004**
+
+- 將分段大小、HTTP 請求、連線池、Range 回覆驗證、逾時及取消移至 Rust。Dart 繼續管理節點、並行數、備援和資料順序。可手動切回 Dart，啟用系統代理或無法載入原生程式庫時也會回到 Dart。
+- 「每支影片從頭播放」移到播放頁的「⋮」。遇到番劇地區限制時，改為簡短提示，避免整份伺服器回覆蓋住畫面。
+- 新增啟動時檢查 GitHub 正式版與手動檢查。下載後先核對大小與 SHA-256，接著核對套件、簽章及版本碼，再交給 Android 確認安裝。
+- 本機模擬伺服器每組測量 10 次。重用播放代理時，無額外等待的吞吐量中位數由 91.70 提高至 120.15 MiB/s。每個請求增加 20 ms 等待後，由 51.32 提高至 51.72 MiB/s。這些數字只代表下載吞吐量，無法推算手機首幀時間。
+
+### 2.2.1.nova.3 · 點開影片自動播放
+
+**本機測試版 · 10003**
+
+- 一般影片與番劇預設在進入播放頁後自動播放。曾手動關閉的使用者會保留原設定。
+- 「播放器设置 → 自动播放」控制是否自動開始，「每支影片從頭播放」控制從哪個時間點開始。兩個選項可獨立使用。
+
+### 2.2.1.nova.2 · 啟動修復與番劇起播
+
+**首個公開 Android 正式版 · 10002**　[發行頁](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-2.2.1.nova.2) · [APK](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-2.2.1.nova.2/PiliPlus-NOVA-2.2.1.nova.2-arm64-v8a.apk) · [對應原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-2.2.1.nova.2/PiliPlus-NOVA-2.2.1.nova.2-source.zip)
+
+- 修正 Windows 建置時部分 Flutter 外掛未註冊，造成 App 停在圖示或空白畫面的問題。加入必要外掛檢查，初始化超過 18 秒時嘗試顯示目前步驟。
+- 移植網頁版 0.8.2 的起播策略。網路偏好與當集播放清單同步載入，已有指定畫質時先播放，再補取其他畫質。
+- 首次清單請求最多等 4.8 秒，逾時後再試一次，第二次最多等 9 秒。換集會取消舊請求，伺服器明確拒絕時不會當成逾時重試。
+
+### 2.2.1.nova.1 · 首個 Android 測試版
+
+**本機測試版 · 10001**
+
+- 以 PiliPlus 為基礎，採用獨立名稱、套件識別碼和簽章，保留 Dart 分段下載與原生播放器。可與原版 PiliPlus 並存。
+- 新增「每支影片從頭播放」。開啟後，新載入的一般影片、番劇和離線影片忽略續播進度，仍可手動拖曳。
+- 行動網路的自動連線數限制在 8 至 16 條，Wi-Fi 上限為 64 條。手動模式不受此限制。另修正舊款樂播接收器的投放控制網址。
+
+## 網頁版版本紀錄
+
+下面列出 NOVA 分支的變更。網頁版由腳本管理器更新，Android 的「接收測試版更新」不會影響瀏覽器。需要回退時，請先關閉該腳本的自動更新，再安裝指定版本。
+
+### 0.8.4-beta.1 · 番劇自動判斷地區
+
+**本機測試版**　尚未加入公開腳本更新通道。Android 的 0.8.4-beta.2 沒有同步發布網頁腳本。
+
+- 配套的 Region Companion 新增「自動判斷」。先直連，明確收到地區限制時再嘗試大陸、港澳台。已成功播放的同一季可優先沿用路線 24 小時。
+- 只在取得清單期間短暫切換 `api.bilibili.com`，完成或取消後即釋放。Chrome 的 HTTPS 代理規則以主機為單位，當下同一瀏覽器設定檔的其他分頁也可能受影響。
+- 測試版建置檔與正式更新檔分開。Chrome 離線測試涵蓋直連受限、清單取得、釋放代理、取消舊請求及未建立播放器的情境。
+
+### 0.8.3 · 腳本管理器自動更新
+
+**公開實驗版**　[安裝 0.8.3](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.3-experimental.user.js) · [更新通道](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-latest.user.js)
+
+- 新增固定的版本資訊檔與腳本下載網址。從 0.8.2 或更早版本手動更新一次後，開啟 Tampermonkey 的更新檢查即可接收後續公開版本。
+- 一般建置會同步產生版本資訊檔和最新版腳本，指定輸出路徑或重建歷史版本時保留原本的更新檔。
+
+### 0.8.2 · 縮短大陸番劇起播等待
+
+**公開實驗版**　[安裝 0.8.2](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.2-experimental.user.js)
+
+- 原生播放器核心初始化時，同步取得當集播放清單。若頁面已有可用清單就直接沿用。網址只改查詢參數時保留請求，確認換集才取消舊請求。
+- 首次大陸番劇清單請求的期限從 9 秒縮短到 4.8 秒，重試仍保留 9 秒。慢速代理可能在首次回覆前就觸發重試。
+- Chrome 模擬測試將核心延遲設為 1.4 秒、清單延遲設為 1.1 秒，播放器接手時間從約 2.6 秒降至 1.4 秒。實際顯示第一幀還會受到代理、CDN 和解碼影響。
+
+### 0.8.1 · 從頭播放與黑屏復原
+
+**公開實驗版**　[安裝 0.8.1](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.1-experimental.user.js)
+
+- 新增「播放起點 → 每支影片從頭播放」，預設關閉。開啟後從下一支影片、下一個分 P 或下一集起生效，不刪除觀看紀錄，也不干擾手動拖曳、暫停及切換畫質。
+- 切換地區後再確認 Companion 回覆，忽略已失效的回覆，並等候較晚出現的播放器核心。播放時間確實前進才視為起播成功。
+- 大陸番劇在前景持續 15 秒沒有進度時，先確認路線，再視情況重新整理。每個分頁兩分鐘內最多一次，避免黑屏時反覆重整。
+
+### 0.8.0 · 更新 BTR 核心與地區面板
+
+**公開實驗版**　[安裝 0.8.0](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.0-experimental.user.js)
+
+- 將底層更新至上游 BTR 2026.12.9.1，帶入新版設定面板、平滑切換畫質與重新接手播放器的修正。從 0.7.3 更新可保留 NOVA 設定。
+- 將 NOVA 接管開關整合到設定面板。偵測到 Region Companion 後，顯示關閉、港澳台與大陸三種選項，切換時重新載入頁面。
+- 建置時核對上游核心檔案。下載器額外提供嘗試紀錄與備援排序介面，未開啟接管時維持原有節點選擇。
+
+### 0.7.3 · 首個公開 NOVA 版本
+
+**公開實驗版**　[安裝 0.7.3](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.7.3-experimental.user.js)
+
+- 改善備用節點評分。分開計算首批資料等待與傳輸速度，避免每段都重複試用曾回應、之後停止傳輸的節點。
+- 加強選單指令來源與順序檢查，減少頁面腳本誤觸 NOVA 接管設定的可能。
+- 0.7.1 與 0.7.2 是當時的修正提案，沒有獨立公開安裝檔。0.7.3 採納部分修正，捨棄將排隊時間算進 25 秒分段上限的做法，避免慢速連線的正常下載被中止。
+
+### 早期開發紀錄
+
+下列版本保留在開發紀錄中，沒有獨立公開安裝入口。早期的評估模組只提出建議，直到 0.7.0 才能由使用者選擇套用備援排序。
+
+| 版本 | 當時解決的問題與變更 |
+| --- | --- |
+| **0.7.0** | 下載器開始逐次回報真實請求結果。新增預設關閉的「NOVA 接管」，只調整重試與備援節點的先後順序，保留每段原本的第一個節點。樣本不足或建議無效時沿用 BTR 順序。 |
+| **0.6.3** | 修正 B 站在播放途中自行更換來源後，BTR 重新接手卻維持暫停的問題。保留使用者原本的播放或暫停意圖。 |
+| **0.6.2** | 拖曳進度造成的等待不再計成網路卡頓，避免第二次起每次拖曳都要額外等待緩衝。真正的播放停頓仍會計入。 |
+| **0.6.1** | 修正跳到片尾時，音訊與影片長度不同導致播放器一直等待的問題。修正播放完畢後重播只停在第一幀的情況。 |
+| **0.6.0** | 加入被動請求觀察，區分取消、拒絕及傳輸失敗。切換播放器工作階段時清理舊紀錄，避免上一支影片影響下一支。 |
+| **0.5.0** | 試作只保留已驗證 HTTP 206 分段的本機快取，尚未接入播放器。另修正診斷資料保存、緩衝評估和資源用量計算。 |
+| **0.4.0** | 試算音訊優先順序、分段大小、備援請求與節點發送間隔。設定重複下載量及同時備援數量上限，低緩衝時優先讓播放器取得資料。 |
+| **0.3.0** | 以音訊和影像都能連續播放的區間估算緩衝量。根據近期傳輸狀況試算 2.5 至 12 秒的起播目標，資料不足時不套用。 |
+| **0.2.0** | 試算不同網路環境下的節點可靠度與完成時間，只在既有候選節點中排序，當時尚未接入下載器。 |
+| **0.1.0** | 建立預設關閉的本機遙測、有限容量的事件紀錄與診斷畫面，並能以模擬資料重播測試。 |
+
+更早的 [2026.10.8.0-fork](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/bilibili-thread-ripper-stability-region-2026.10.8.0-fork.user.js) 是 NOVA 之前的分支底層，沒有 NOVA 接管功能。上游 BTR 的版本沿革另見[原版更新紀錄](../../CHANGELOG.md)。
+
+---
+
+## NOVA experimental checkpoints
 
 ## 0.8.3 Experimental — userscript manager updates
 
