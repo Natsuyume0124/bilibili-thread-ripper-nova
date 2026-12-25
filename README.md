@@ -1,6 +1,6 @@
 # Bilibili Thread Ripper · NOVA
 
-**[下載 Android APK（ARM64）](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-2.2.1.nova.2/PiliPlus-NOVA-2.2.1.nova.2-arm64-v8a.apk)** · [Release](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-2.2.1.nova.2) · [手機版說明與原始碼](android/) · PiliPlus NOVA 2.2.1.nova.2
+**[下載 Android APK（ARM64）](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-2.2.1.nova.5/PiliPlus-NOVA-2.2.1.nova.5-arm64-v8a.apk)** · [Release](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-2.2.1.nova.5) · [手機版說明與原始碼](android/) · PiliPlus NOVA 2.2.1.nova.5
 
 **NOVA 0.8.3 Experimental** · 網頁版 · 基於 BTR 2026.12.9.1
 
@@ -10,9 +10,9 @@ NOVA 把 B 站影片切成小段，從多個 CDN 節點同時下載。你可以�
 
 ## Android 手機版
 
-PiliPlus NOVA 支援原生播放、番劇加速與「每支影片從頭播放」，已在 Galaxy S25+（Android 17）確認可啟動。這一版修復啟動時可能卡在圖示的問題，並移植 NOVA 0.8.2 的番劇起播優化。直接下載 APK 安裝。已有上一版的使用者可直接覆蓋更新。
+PiliPlus NOVA 2.2.1.nova.5 支援 Rust 分段下載、播放頁「每支影片從頭播放」開關、選用的番劇地區代理與 App 內更新。先前安裝 nova.4 的使用者可在「設定 → 關於」點「当前版本」更新。較舊版本請直接下載 APK 覆蓋安裝。
 
-手機版不需要安裝瀏覽器腳本。Region Companion 地區代理與直播加速僅適用於網頁版。
+手機版可獨立使用。番劇代理預設關閉，啟用前請閱讀[第三方代理與播放限制](android/#播放設定)。
 
 ## 網頁版 0.8.3 更新重點
 
@@ -32,7 +32,7 @@ PiliPlus NOVA 支援原生播放、番劇加速與「每支影片從頭播放」
 
 | 版本 | 功能 | 適合誰 |
 | --- | --- | --- |
-| [PiliPlus NOVA 手機版](android/) | 原生播放、番劇起播優化、行動網路連線限制 | ARM64 Android 手機使用者 |
+| [PiliPlus NOVA 手機版](android/) | Rust 分段下載、番劇地區選擇、App 內更新 | ARM64 Android 手機使用者 |
 | [NOVA 0.8.3 實驗版](dist/BTR-NOVA-latest.user.js) | 播放起點、NOVA 接管、地區面板與本機遙測，由腳本管理器更新 | 想試新功能的使用者 |
 | [原版 BTR](https://github.com/MrTangLuyao/Bilibili-thread-ripper) | 原作者發布的穩定版，支援自動更新 | 希望維持原版功能的使用者 |
 | [Region Companion](region-companion/) | 搭配 NOVA 使用的選用擴充功能，透過第三方代理切換港澳台／大陸路由 | 需要切換地區的 Chrome 或 Edge 使用者 |
