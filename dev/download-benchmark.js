@@ -16,6 +16,8 @@
 //   cap  - every request has its own speed limit (a throttled connection), the nodes have
 //          plenty, and the viewer's line carries 100 Mbit/s in total.
 // These are simulations. They show regressions and mechanisms, not what a real route gains.
+// It runs in real time: differences under about 10% are noise. It passes no playback deadlines,
+// so it does not exercise their scheduling; dev/session-benchmark.js does.
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");

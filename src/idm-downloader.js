@@ -23,9 +23,20 @@
   // Priority an ordinary request with a playback deadline gains per millisecond of waiting:
   // 20 (a hedge copy's boost) in 0.9 s.
   const QUEUE_AGING_PER_MS = 20 / 900;
+  // While playback needs a request within FOCUS_WINDOW_MS, ordinary ones needed more than
+  // FOCUS_GAP_MS after it are held back; held requests are looked at again every
+  // FOCUS_RECHECK_MS.
+  const FOCUS_WINDOW_MS = 8000;
+  const FOCUS_GAP_MS = 1000;
+  const FOCUS_RECHECK_MS = 200;
   // A shorter transfer is mostly round trip. The tail of a resumed piece can be a few KiB,
   // and counting it would mark down the very node that came to the rescue.
   const SPEED_SAMPLE_MIN_BYTES = 48 * 1024;
+  // When each copy of a file's header or index is requested. The later ones only matter when
+  // the first nodes do not answer: the first reply stops the rest from ever starting.
+  const HEADER_RACE_DELAYS_MS = Object.freeze([0, 120, 300, 700, 1100, 1500]);
+  // A request cancelled after this long without any reply marks its node as silent.
+  const SILENT_AFTER_MS = 1000;
 
   function abortError(reason) {
     if (reason instanceof Error || reason instanceof DOMException) return reason;
@@ -38,6 +49,10 @@
       this.active = 0;
       this.queue = [];
       this.sequence = 0;
+      // Requests under way that playback has a deadline for, and the timer that looks at the
+      // held ones again.
+      this.running = new Set();
+      this.recheck = null;
     }
 
     setLimit(limit) {
@@ -50,44 +65,72 @@
     }
 
     drainQueue() {
-      while (this.active < this.limit && this.queue.length) {
-        const now = performance.now();
-        const urgency = entry => {
-          // Read again at every pass: the player's deadline moves with the playhead and the
-          // playback rate, and a queued piece may have become due while it waited.
-          const deadlineAt = entry.deadline ? entry.deadline() : entry.deadlineAt;
-          if (!Number.isFinite(deadlineAt)) return 0;
-          const remaining = deadlineAt - now;
-          if (remaining <= 0) return 12;
-          if (remaining <= 750) return 9;
-          if (remaining <= 2000) return 6;
-          return 0;
-        };
-        // A bounded, recomputed boost prevents overdue primaries from sitting behind
-        // prefetch work without turning the queue back into strict deadline ordering. A
-        // request with a deadline also gains priority while it waits, so a piece queued long
-        // ago is not passed over again and again by newer ones of a slightly higher priority;
-        // requests without one (compatibility mode, the desktop client) keep the fixed order.
-        // Sorting inside the class keeps the startup probe, init and index, and then the
-        // startup pieces, ahead of ordinary media whatever the boosts add up to.
-        const rank = entry => entry.priority + urgency(entry)
-          + (entry.ages ? (now - entry.queuedAt) * QUEUE_AGING_PER_MS : 0);
-        this.queue.sort((a, b) => a.queueClass - b.queueClass || rank(b) - rank(a)
-          || a.sequence - b.sequence);
-        const entry = this.queue.shift();
-        entry.signal?.removeEventListener("abort", entry.cancel);
-        if (entry.signal?.aborted) {
-          entry.reject(abortError(entry.signal.reason));
-          continue;
+      if (!this.queue.length) { this.cancelRecheck(); return; }
+      if (this.active >= this.limit) return;
+      const now = performance.now();
+      // Read again at every pass: the player's deadline moves with the playhead and the
+      // playback rate, and a queued piece may have become due while it waited.
+      let first = Infinity;
+      for (const entries of [this.queue, this.running]) {
+        for (const entry of entries) {
+          entry.dueAt = entry.deadline ? entry.deadline() : entry.deadlineAt;
+          if (entry.dueAt < first) first = entry.dueAt;
         }
-        this.active += 1;
-        entry.resolve(() => {
-          if (entry.released) return;
-          entry.released = true;
-          this.active = Math.max(0, this.active - 1);
-          this.drain();
-        });
       }
+      // A bounded, recomputed boost prevents overdue primaries from sitting behind
+      // prefetch work without turning the queue back into strict deadline ordering. A
+      // request with a deadline also gains priority while it waits, so a piece queued long
+      // ago is not passed over again and again by newer ones of a slightly higher priority;
+      // requests without one (compatibility mode, the desktop client) keep the fixed order.
+      // Sorting inside the class keeps the startup probe, init and index, and then the
+      // startup pieces, ahead of ordinary media whatever the boosts add up to.
+      for (const entry of this.queue) {
+        const remaining = entry.dueAt - now;
+        const urgency = remaining <= 0 ? 12 : remaining <= 750 ? 9 : remaining <= 2000 ? 6 : 0;
+        entry.rank = entry.priority + urgency + (entry.ages ? (now - entry.queuedAt) * QUEUE_AGING_PER_MS : 0);
+      }
+      this.queue.sort((a, b) => a.queueClass - b.queueClass || b.rank - a.rank || a.sequence - b.sequence);
+      // While playback needs something soon, pieces of later segments wait even though a
+      // connection is free: every transfer takes its share of the line, and on a slow one
+      // they would hold up the very segment the viewer is waiting for.
+      const focused = first - now < FOCUS_WINDOW_MS;
+      const held = (entry) => focused && entry.ages && entry.dueAt > first + FOCUS_GAP_MS;
+      const waiting = [];
+      for (const entry of this.queue) {
+        if (this.active >= this.limit || held(entry)) waiting.push(entry);
+        else this.start(entry);
+      }
+      this.queue = waiting;
+      if (!waiting.length) this.cancelRecheck();
+      // Nothing may finish for a while, and the deadlines move with playback meanwhile.
+      else if (this.active < this.limit) {
+        this.recheck ??= setTimeout(() => {
+          this.recheck = null;
+          this.drain();
+        }, FOCUS_RECHECK_MS);
+      }
+    }
+
+    cancelRecheck() {
+      clearTimeout(this.recheck);
+      this.recheck = null;
+    }
+
+    start(entry) {
+      entry.signal?.removeEventListener("abort", entry.cancel);
+      if (entry.signal?.aborted) {
+        entry.reject(abortError(entry.signal.reason));
+        return;
+      }
+      this.active += 1;
+      if (Number.isFinite(entry.dueAt)) this.running.add(entry);
+      entry.resolve(() => {
+        if (entry.released) return;
+        entry.released = true;
+        this.running.delete(entry);
+        this.active = Math.max(0, this.active - 1);
+        this.drain();
+      });
     }
 
     // deadline: a function giving the clock time playback needs this request, or null; the
@@ -112,6 +155,7 @@
           const index = this.queue.indexOf(entry);
           if (index < 0) return;
           this.queue.splice(index, 1);
+          if (!this.queue.length) this.cancelRecheck();
           signal.removeEventListener("abort", entry.cancel);
           reject(abortError(signal.reason));
         };
@@ -658,7 +702,7 @@
         const elapsedMs = Math.max(1, performance.now() - startedAt);
         recordMeter(bytes.byteLength, elapsedMs);
         // The node answered either way; only a large enough transfer says how fast it is.
-        resolver.success(url, bytes.byteLength >= SPEED_SAMPLE_MIN_BYTES ? bytes.byteLength * 1000 / elapsedMs : 0);
+        resolver.success(url, bytes.byteLength >= SPEED_SAMPLE_MIN_BYTES ? bytes.byteLength * 1000 / elapsedMs : 0, bytes.byteLength);
         report({ phase: "done", id: transferId });
         return { bytes, total: contentRange.total, url };
       } catch (error) {
@@ -669,8 +713,9 @@
         // pieces are always finished by a faster copy first, and an unmeasured node only ever
         // gets trial pieces.
         if (canceled && received.bytes >= SPEED_SAMPLE_MIN_BYTES && typeof resolver.sample === "function") {
-          resolver.sample(url, received.bytes * 1000 / Math.max(1, performance.now() - startedAt));
+          resolver.sample(url, received.bytes * 1000 / Math.max(1, performance.now() - startedAt), received.bytes);
         }
+        if (canceled && attemptFirstByteMs === null && performance.now() - startedAt >= SILENT_AFTER_MS) resolver.silent?.(url);
         // Received bytes tell a dead node (0 KiB) apart from a transfer that stalled midway.
         resolver.failure(url, error, received.bytes);
         if (settings.autoConcurrency) {
@@ -736,9 +781,11 @@
         .filter((url) => !rotatedPreferred.includes(url));
       if (typeof resolver.speed === "function") {
         // The copies after the first go to the fastest known nodes, wherever they were
-        // listed: a hedge that lands on the slowest node saves nothing.
+        // listed: a hedge that lands on the slowest node saves nothing. One that has just
+        // stopped answering comes last, however fast it was before.
+        const silent = (url) => Number(Boolean(resolver.isSilent?.(url)));
         const rest = [...rotatedPreferred.slice(1), ...rescue]
-          .sort((left, right) => resolver.speed(right) - resolver.speed(left));
+          .sort((left, right) => silent(left) - silent(right) || resolver.speed(right) - resolver.speed(left));
         const candidates = rotatedPreferred.length ? [rotatedPreferred[0], ...rest] : rest;
         for (const url of resolver.ordered(piece.index)) {
           if (!candidates.includes(url)) candidates.push(url);
@@ -962,7 +1009,7 @@
           winner = await Promise.any(candidates.map((url, index) => delayedAttempt(
             piece,
             url,
-            index === 0 ? 0 : index === 1 ? 120 : 300,
+            HEADER_RACE_DELAYS_MS[index],
             options.signal,
             options.kind || "meta",
             resolver,
@@ -1083,7 +1130,7 @@
       const startedAt = performance.now();
       let lastError = null;
       // The addresses that just failed are backing off by the next round, so each round
-      // moves on to the next three.
+      // moves on to the next ones.
       for (let round = 0; round < PIECE_ROUNDS; round += 1) {
         if (round) {
           if (performance.now() - startedAt > PIECE_RETRY_WINDOW_MS) break;
@@ -1091,8 +1138,8 @@
         }
         let candidates = (typeof resolver.startupCandidates === "function" ? resolver.startupCandidates() : resolver.urls())
           .filter((url, index, all) => all.indexOf(url) === index)
-          .slice(0, 3);
-        if (!candidates.length && round) candidates = resolver.ordered(round).slice(0, 3);
+          .slice(0, HEADER_RACE_DELAYS_MS.length);
+        if (!candidates.length && round) candidates = resolver.ordered(round).slice(0, HEADER_RACE_DELAYS_MS.length);
         if (!candidates.length) break;
         try {
           const winner = await startupAttempt(piece, candidates, resolver, options);

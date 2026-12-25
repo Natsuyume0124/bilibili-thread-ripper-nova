@@ -4,8 +4,7 @@
   "description": "Bilibili 线程撕裂者的油猴脚本源码。构建和单元测试没有任何依赖，下面的命令也可以直接用 node 运行；浏览器测试要另装 Playwright。",
   "license": "MIT",
   "scripts": {
-    "build": "node scripts/build.mjs",
-    "release": "node scripts/release.mjs",
+    "build": "node scripts/nova/build.mjs",
     "test": "node dev/run-tests.js"
   }
 }

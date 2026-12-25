@@ -12,7 +12,7 @@ const net = require("node:net");
 const path = require("node:path");
 
 const root = path.resolve(__dirname, "..");
-const unit = ["shared-core-test", "vod-selection-test", "auto-concurrency-test", "live-core-test", "replay-hook-test", "optimization-test", "contributors-test", "bilibili-site-test", "diagnostic-report-test", "region-companion-test",
+const unit = ["shared-core-test", "vod-selection-test", "auto-concurrency-test", "live-core-test", "replay-hook-test", "optimization-test", "contributors-test", "bilibili-site-test", "diagnostic-report-test", "region-companion-test", "session-benchmark-test", "download-scheduling-test", "live-copies-test",
   ...["nova", "region"].flatMap((folder) => fs.readdirSync(path.join(__dirname, folder)).filter((name) => name.endsWith(".test.js")).map((name) => `${folder}/${name.slice(0, -3)}`))];
 const browser = ["regression-smoke-test", "nova-browser-test", "userscript-test", "international-site-test", "safari-userscripts-test", "media-record-test"];
 const SMOKE_PARTS = 7;
