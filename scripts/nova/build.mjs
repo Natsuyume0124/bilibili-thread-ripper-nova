@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildUserscript, meta } from "../build.mjs";
 
-export const NOVA_VERSION = "0.8.2-experimental";
+export const NOVA_VERSION = "0.8.3-experimental";
 // NOVA is built on top of an unchanged upstream release: MrTangLuyao/Bilibili-thread-ripper at
 // this tag. src/nova/baseline-source-seals.json holds the hash of every upstream file the build
 // reads, so a file changed by accident is caught. Only the downloader may differ: it carries
@@ -15,6 +15,8 @@ export const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const SEALS_PATH = resolve(root, "src/nova/baseline-source-seals.json");
 const AUTHORIZED_UPSTREAM_CHANGES = new Set(["src/idm-downloader.js"]);
 export const PUBLIC_REPOSITORY = "https://github.com/Natsuyume0124/bilibili-thread-ripper-nova";
+const updateRoot = "https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-latest";
+const updateFields = ["// @updateURL    " + updateRoot + ".meta.js", "// @downloadURL  " + updateRoot + ".user.js"];
 const ADDON_FILES = [
   "src/nova/playback-start.js",
   "src/nova/feature-flags.js",
@@ -301,7 +303,7 @@ function rebrandHeader(bundle, version) {
   result = result.replace(/^\/\/ @icon\s+.*\r?\n/m, "")
     .replace(/^\/\/ @updateURL\s+.*\r?\n/m, "")
     .replace(/^\/\/ @downloadURL\s+.*\r?\n/m, "");
-  return result;
+  return result.replace("// ==/UserScript==", updateFields.join("\n") + "\n// ==/UserScript==");
 }
 
 // The takeover switch in BTR's own settings panel, patched into the bundle's copy of
@@ -531,8 +533,10 @@ var __btrRegionControl = null;
   if (close < 0) throw new Error("Baseline userscript wrapper terminator was not found");
   bundle = `${bundle.slice(0, close)}\n${bootstrap}${bundle.slice(close)}`;
 
-  if (/^\/\/ @(?:require|resource|connect|icon|updateURL|downloadURL)\b/m.test(bundle)) {
-    throw new Error("NOVA candidate must not load remote code or configure remote update/connect endpoints");
+  const updates = bundle.match(/^\/\/\s*@(updateURL|downloadURL)\b.*$/gim) || [];
+  if (/^\/\/\s*@(?:require|resource|connect|icon)\b/im.test(bundle) ||
+      updates.length !== 2 || updates.some((line, i) => line !== updateFields[i])) {
+    throw new Error("NOVA permits only the fixed NOVA update metadata");
   }
   if (!bundle.includes("data-btr-nova-userscript") || !bundle.includes("BTR_NOVA_Experimental.")) {
     throw new Error("NOVA identity, marker, or storage namespace is missing");
@@ -546,6 +550,13 @@ export function writeNovaUserscript(outputPath = null, version = NOVA_VERSION) {
   mkdirSync(dirname(destination), { recursive: true });
   const bundle = buildNovaUserscript(version);
   writeFileSync(destination, bundle, "utf8");
+  if (!outputPath && version === NOVA_VERSION) {
+    const end = "// ==/UserScript==\n";
+    const offset = bundle.indexOf(end);
+    if (offset < 0 || !bundle.startsWith("// ==UserScript==\n")) throw new Error("Missing metadata header");
+    writeFileSync(resolve(root, "dist/BTR-NOVA-latest.meta.js"), bundle.slice(0, offset + end.length), "utf8");
+    writeFileSync(resolve(root, "dist/BTR-NOVA-latest.user.js"), bundle, "utf8");
+  }
   return destination;
 }
 

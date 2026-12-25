@@ -5,6 +5,7 @@ private/
 # 本地构建结果
 dist/*
 !dist/*.user.js
+!dist/BTR-NOVA-latest.meta.js
 *.crx
 *.zip
 

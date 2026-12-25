@@ -1,5 +1,12 @@
 # NOVA experimental checkpoints
 
+## 0.8.3 Experimental — userscript manager updates
+
+- Added fixed NOVA metadata and script URLs for userscript manager updates. Install once over 0.8.2 and enable update checks.
+- The normal build emits a header-only metadata file and an identical copy of the versioned script. Custom output and historical rebuilds leave the update channel alone.
+- [Install NOVA 0.8.3](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.3-experimental.user.js) · [Roll back to 0.8.2](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.2-experimental.user.js)
+- SHA-256 of the 0.8.3 userscript is A328077AAC4CDDCBF801FA4B95F2296A74F882D596F73CB21F749EEC19512EAB.
+
 ## 0.8.2 Experimental — mainland episode startup
 
 - Request the current manifest while the native player core initializes. Reuse embedded manifests, preserve in-flight requests on query changes and cancel stale requests on episode changes.
