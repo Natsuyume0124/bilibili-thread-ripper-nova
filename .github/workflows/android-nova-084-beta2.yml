@@ -1,0 +1,45 @@
+name: Publish NOVA Android 0.8.4-beta.2
+on:
+  push:
+    branches: ['beta/android-0.8.4-beta.2']
+    paths:
+      - android/PiliPlus-NOVA-0.8.4-beta.2-arm64-v8a.zip
+      - .github/workflows/android-nova-084-beta2.yml
+permissions:
+  contents: write
+jobs:
+  prerelease:
+    if: github.repository == 'Natsuyume0124/bilibili-thread-ripper-nova'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Verify signed APK and matching GPL source
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=PiliPlus-NOVA-0.8.4-beta.2
+          for file in "$base-arm64-v8a.zip" "$base-source.zip"; do
+            curl --fail --location --retry 5 --retry-all-errors --output "$file" "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/android/$file"
+          done
+          echo "785c3e23862487a3ac51e7dcd76ba139143cc9ce9c54f085ceb8bbbab0ef1287  $base-arm64-v8a.zip" | sha256sum --check
+          unzip -p "$base-arm64-v8a.zip" "$base-arm64-v8a.apk" > "$base-arm64-v8a.apk"
+          echo "76e2fa3542d65f2b7035745728ea4f5540f1250d58d338c9699e970b6db7c276  $base-arm64-v8a.apk" > SHA256SUMS
+          echo "3a5b3205e182df657c4e98f2fc30d7e3e3d0ab10440ba414363831d9f665c2dc  $base-source.zip" >> SHA256SUMS
+          sha256sum --check SHA256SUMS
+          cat > release.md <<'NOTES'
+          Android ARM64 預發版，建置號碼 10007。此版本新增台灣繁中介面，更新首頁、播放器、設定與下載等常用文字。影片標題、留言、彈幕和部分伺服器提示保留原文。
+          
+          「設定 → 關於」新增 NOVA 版本卡片、檢查更新、複製版本資訊及測試版開關，並整理版本紀錄、問題回報、上游專案與開放原始碼授權入口。
+          
+          **從 0.8.4-beta.1 測試 OTA**
+          在「设置 → 其它设置」開啟「接收測試版更新」，也可在「关于」點「当前版本」手動檢查。確認下載並依 Android 提示安裝，回到「關於」確認 0.8.4-beta.2 · 10007。關閉測試版更新不會降版。舊版 nova.5 若要參與測試，需手動安裝下方 APK。
+          
+          本版沿用選用的第三方番劇代理，預設關閉。服務可能失效，仍須具備播放權限。完整對應原始碼及建置說明見下方 PiliPlus-NOVA-0.8.4-beta.2-source.zip，沿用 GPL v3。
+          NOTES
+      - name: Publish beta channel only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create android-0.8.4-beta.2 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --latest=false --title 'PiliPlus NOVA 0.8.4-beta.2 · 繁中介面與新版關於頁' \
+            --notes-file release.md PiliPlus-NOVA-0.8.4-beta.2-arm64-v8a.apk PiliPlus-NOVA-0.8.4-beta.2-source.zip SHA256SUMS
