@@ -9,6 +9,7 @@
 <p align="center">
   <a href="android/"><strong>Android 指南</strong></a> ·
   <a href="docs/TUTORIAL.zh-TW.md"><strong>網頁版教學</strong></a> ·
+  <a href="region-companion/"><strong>地區解鎖教學</strong></a> ·
   <a href="docs/nova/CHANGELOG.md"><strong>完整版本紀錄</strong></a> ·
   <a href="https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/issues">回報問題</a>
 </p>
@@ -20,6 +21,7 @@
 | Android 正式版 | **[nova.5 APK](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-2.2.1.nova.5/PiliPlus-NOVA-2.2.1.nova.5-arm64-v8a.apk)** · [發行說明](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-2.2.1.nova.5) | 使用 Rust 分段下載、從頭播放，手動選擇番劇地區。 |
 | Android 公開測試版 | **[0.8.4-beta.2 APK](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4-beta.2/PiliPlus-NOVA-0.8.4-beta.2-arm64-v8a.apk)** · [發行說明](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.4-beta.2) | 使用台灣繁中介面、自動判斷番劇地區，並接收後續測試版。 |
 | 桌面瀏覽器 | **[安裝 NOVA 0.8.3](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-latest.user.js)** · [使用教學](docs/TUTORIAL.zh-TW.md) | 保留 B 站網頁播放器，由腳本管理器檢查更新。 |
+| 網頁版選配（Chrome／Edge） | **[下載 Region Companion ZIP](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-Region-Companion-2026.10.1.0.zip)** · [圖文教學](region-companion/) | 在 BTR 面板手動切換大陸或港澳台。 |
 
 兩款 Android APK 均適用於 ARM64、Android 7.0 以上。手機版獨立運作，不需要瀏覽器腳本或 Companion。
 
@@ -104,6 +106,14 @@
 ![網頁版設定面板與播放操作示範](docs/demo.gif)
 
 </details>
+
+### 如何使用 Region Companion 切換番劇地區
+
+1. 裝好上方的網頁版腳本後，[下載 Companion ZIP](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-Region-Companion-2026.10.1.0.zip) 並解壓縮到固定位置。
+2. 在網址列輸入 `chrome://extensions` 或 `edge://extensions`，開啟「開發人員模式」。按「載入未封裝項目」，選擇裡面直接看得到 `manifest.json` 的 **`region-companion`** 資料夾。
+3. 重新整理 B 站番劇頁，點粉紅色圓鈕 → **地區解鎖** → **大陸** 或 **港澳台**。頁面會自動重新整理，播放後可再開面板查看路由狀態。
+
+地區設定會影響同一瀏覽器設定檔的其他分頁。看完請選「**關閉**」解除代理。[查看面板截圖、代理範圍與疑難排解 →](region-companion/)
 
 ## 連線範圍與隱私
 

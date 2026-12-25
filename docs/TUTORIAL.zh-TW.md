@@ -92,9 +92,9 @@ NOVA 會記錄哪些 B 站伺服器比較快。開啟「NOVA 接管」後，當�
 
 ## 地區解鎖（Region Companion）
 
-選擇大陸後，腳本會再次確認 Companion 回覆。0.8.3 會在播放器核心初始化時同步取得當集播放清單。遇到黑屏或轉圈時，請先讓分頁保持在前景。首次播放清單請求超過 4.8 秒會取消並重試，後續請求的逾時上限為 9 秒。若起播持續 15 秒沒有進度，重新確認路由後會嘗試重新整理一次，同分頁兩分鐘內最多一次。仍無法播放時請查看面板的路由狀態。連線不通、會員權限、試看和 DRM 限制無法靠重試解決。
+桌面版 Chrome／Edge 使用 NOVA 0.8.3 時，可加裝 Region Companion 手動切換地區。Android 版已內建地區選項，不用安裝。
 
-Region Companion 是一個**選用的**瀏覽器擴充功能，用來觀看港澳台或大陸限定的番劇。它只搭配實驗版使用。不需要的話可以跳過這一節。
+**[下載擴充功能 ZIP](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-Region-Companion-2026.10.1.0.zip)** · [完整圖文教學與疑難排解](../region-companion/)
 
 ### 開啟前請先了解
 
@@ -106,12 +106,18 @@ Region Companion 是一個**選用的**瀏覽器擴充功能，用來觀看港�
 
 ### 安裝步驟（Chrome／Edge）
 
-1. 在本專案的 GitHub 頁面按「**Code → Download ZIP**」，解壓縮。
+1. [下載 Region Companion ZIP](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-Region-Companion-2026.10.1.0.zip)，解壓縮到固定位置，安裝後保留該資料夾。
 2. Chrome 網址列輸入 `chrome://extensions`（Edge 是 `edge://extensions`），打開「**開發人員模式**」。
-3. 按「**載入未封裝項目**」，選擇解壓縮後的 `region-companion` 資料夾。
+3. 按「**載入未封裝項目**」，選擇解壓縮後直接包含 `manifest.json` 與 `src` 的 `region-companion` 資料夾。
 4. 回到 B 站影片頁（`www.bilibili.com`），重新整理，打開 BTR 面板。第一頁會多出「**地區解鎖**」區塊，下面寫著「關閉 · B 站連線不經過代理」。沒有出現的話，確認擴充功能已啟用，再重新整理一次。
 5. 需要時選「港澳台」或「大陸」。切換後頁面會**自動重新整理**，讓 B 站的頁面和影片資訊都走新的路線。
 6. 狀態會顯示例如「港澳台 · 代理已接管 · 路由：尚未驗證」。第一支影片透過這條路線成功播放後，會變成「路由：正常」。不用時選「關閉」。
+
+<img src="../region-companion/guide/mainland.png" width="324" alt="在地區解鎖選擇大陸後，面板顯示代理已接管及路由正常">
+
+### 大陸番劇起播緩慢
+
+選擇大陸後，腳本會再次確認 Companion 回覆。0.8.3 會在播放器核心初始化時同步取得當集播放清單。遇到黑屏或轉圈時，請先讓分頁保持在前景。首次播放清單請求超過 4.8 秒會取消並重試，後續請求的逾時上限為 9 秒。若起播持續 15 秒沒有進度，重新確認路由後會嘗試重新整理一次，同分頁兩分鐘內最多一次。仍無法播放時請查看面板的路由狀態。連線不通、會員權限、試看和 DRM 限制無法靠重試解決。
 
 地區解鎖只負責讓 B 站回應可以播放的資訊；需要登入或大會員的內容，一樣需要你自己的帳號權限。
 
