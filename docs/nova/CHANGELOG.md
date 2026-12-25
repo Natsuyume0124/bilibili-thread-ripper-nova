@@ -1,5 +1,13 @@
 # NOVA experimental checkpoints
 
+## 0.8.2 Experimental — mainland episode startup
+
+- Request the current manifest while the native player core initializes. Reuse embedded manifests, preserve in-flight requests on query changes and cancel stale requests on episode changes.
+- Limit the first mainland episode manifest request to 4.8 seconds. Retries retain the 9-second timeout. A slow proxy may take longer than the first deadline.
+- All 120 NOVA and Region tests, Companion tests, Chrome bundle tests and the new offline comparison passed. With a 1.4 s core delay and 1.1 s API delay, handoff took about 1.4 s versus 2.6 s in 0.8.1. The fixture measures player handoff. Live proxy and first-frame times remain unverified.
+- [Install NOVA 0.8.2](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.2-experimental.user.js) · [Roll back to 0.8.1](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.1-experimental.user.js)
+- SHA-256 of the 0.8.2 userscript is `bf6525810e6510ade1684e87ea377251fbfc34d1193336deeaec07dfb9f60dc4`.
+
 ## 0.8.1 Experimental — playback start and mainland episode recovery
 
 - Added an opt-in start-from-zero setting to the managed BTR preferences. Apply it at first handoff and during initial native history seeks. Preserve same-route retakes, user seeks, pause and quality changes.

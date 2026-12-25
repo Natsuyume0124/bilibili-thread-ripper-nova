@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildUserscript, meta } from "../build.mjs";
 
-export const NOVA_VERSION = "0.8.1-experimental";
+export const NOVA_VERSION = "0.8.2-experimental";
 // NOVA is built on top of an unchanged upstream release: MrTangLuyao/Bilibili-thread-ripper at
 // this tag. src/nova/baseline-source-seals.json holds the hash of every upstream file the build
 // reads, so a file changed by accident is caught. Only the downloader may differ: it carries
@@ -423,18 +423,44 @@ function addPlaybackStart(bundle) {
   append("setInterval(() => {\n    const identity = routeIdentity();", "\n    novaStart.tick();");
   append('const retakeTime = takeRetakePosition(route, container.querySelector("video"));',
     "\n    const startFromZero = novaStart.firstHandoff(route);");
-  // An unanswered playurl request otherwise holds startingRoute forever. Use
-  // the existing error backoff and route-lifecycle cleanup for the retry.
+  // Only overlap an existing episode request with core discovery. Never probe
+  // the next episode, a missing player, an embedded manifest or a disabled mode.
+  append("const rangeTransport = compat ? root.__BILI_NATIVE_RANGE_PLAYER_FACTORY__ : null;",
+    `
+    const novaMainland = identity.epId && __btrRegionControl?.active("mainland");
+    const novaParallel = novaMainland && container && rangeTransport && !currentPlayinfo(identity);`);
+  bundle = replaceExactly(bundle, "if (container && rangeTransport && !rangeTransport.supports(container)) {",
+    "if (!novaParallel && container && rangeTransport && !rangeTransport.supports(container)) {", "overlap native core");
+  bundle = replaceExactly(bundle, "restartTimer = setTimeout(startPlayer, 250);",
+    "restartTimer = setTimeout(startPlayer, novaMainland ? 80 : 250);", "episode core polling");
+  // A site replaceState that only adjusts the query must not discard a slow
+  // in-flight answer. A real episode switch still aborts the old request.
+  append("function restartPlayer(force = false) {\n    clearTimeout(restartTimer);\n    const identity = routeIdentity();",
+    '\n    if (!force && identity?.epId && startingRoute === identity.key && __btrRegionControl?.active("mainland")) return;');
+  append('if (!settings.enabled || (episodeSwitched && settings.episodeEnabled === false)) {',
+    '\n        if (routeIdentity()?.epId) { routeGeneration++; routeRequestController?.abort(); startingRoute = ""; }');
+  // Give a stalled first attempt a chance to recover before the 15s reload
+  // guard. Keep the longer timeout for retries on genuinely slow links.
   append("routeRequestController = controller;",
-    '\n      const novaManifestTimer = identity.epId && __btrRegionControl?.active("mainland")\n        ? setTimeout(() => controller.abort(new DOMException("番劇播放清單逾時", "TimeoutError")), 9000) : null;');
-  append("} finally {\n        if (startingRoute === route) startingRoute = \"\";",
-    "\n        clearTimeout(novaManifestTimer);");
+    '\n      const novaManifestTimer = novaMainland\n        ? setTimeout(() => controller.abort(new DOMException("番劇播放清單逾時", "TimeoutError")), playinfoRetry.route === route ? 9000 : 4800) : null;');
+  bundle = replaceExactly(bundle, 'if (startingRoute === route) startingRoute = "";',
+    'clearTimeout(novaManifestTimer);\n        if (routeRequestController === controller && startingRoute === route) startingRoute = "";', "manifest owner");
+  // fetchEpisodePlayinfo caches the result. Re-enter through core discovery
+  // if the manifest wins. No fallback to full MSE for an episode.
+  append('const unsupported = identity.epId ? unsupportedEpisode(playinfo) : "";',
+    `
+    if (identity.epId && !unsupported && (container !== findContainer() || !rangeTransport?.supports(container))) {
+      restartTimer = setTimeout(startPlayer, novaMainland ? 80 : 250);
+      return;
+    }`);
   bundle = replaceExactly(bundle, "initialTime: isPodSwitch ? 0 : retakeTime,",
     "initialTime: isPodSwitch || startFromZero ? 0 : retakeTime,", "NOVA initial playback position");
   // An episode has no full-mode fallback. If its native core is late, the normal
   // one-second tick can pick it up without permanently marking the route failed.
   append("if (identity.epId && !rangeTransport?.supports(container)) {",
     '\n      if (__btrRegionControl?.active("mainland")) {\n        if (player) stopPlayer(true);\n        stats.playerState = "waiting";\n        schedulePublish();\n        return;\n      }');
+  bundle = replaceExactly(bundle, "if (identity.epId && !rangeTransport?.supports(container)) {",
+    "if (!novaParallel && identity.epId && !rangeTransport?.supports(container)) {", "episode gate");
   return bundle;
 }
 

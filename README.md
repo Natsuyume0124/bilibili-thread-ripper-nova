@@ -1,17 +1,18 @@
 # Bilibili Thread Ripper · NOVA
 
-**NOVA 0.8.1 Experimental** · 網頁版 · 基於 BTR 2026.12.9.1
+**NOVA 0.8.2 Experimental** · 網頁版 · 基於 BTR 2026.12.9.1
 
-**[安裝或更新 NOVA 0.8.1](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.1-experimental.user.js)** · [使用教學](docs/TUTORIAL.zh-TW.md) · [版本紀錄](docs/nova/CHANGELOG.md) · [回退到舊版](docs/TUTORIAL.zh-TW.md#回退到舊版)
+**[安裝或更新 NOVA 0.8.2](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.2-experimental.user.js)** · [使用教學](docs/TUTORIAL.zh-TW.md) · [版本紀錄](docs/nova/CHANGELOG.md) · [回退到舊版](docs/TUTORIAL.zh-TW.md#回退到舊版)
 
 NOVA 把 B 站影片切成小段，從多個 CDN 節點同時下載。你可以自訂播放起點、調整備用節點的嘗試順序，也可以選用 Region Companion。這是 [MrTangLuyao/Bilibili-thread-ripper](https://github.com/MrTangLuyao/Bilibili-thread-ripper) 的獨立分支，沿用 MIT 授權。
 
-## 0.8.1 更新重點
+## 0.8.2 更新重點
 
-- **每支影片從頭播放**。在面板首頁的「播放起點」開啟後，下一支影片、下一個分 P 或下一集會從 00:00 開始。預設關閉，不會刪除觀看紀錄。
-- **大陸番劇起播重試**。原生播放器慢一步載入時，腳本會繼續等待。播放清單請求超過 9 秒會取消並重試。前景分頁若 15 秒仍未起播，腳本會再確認 Companion 狀態，符合條件才重新整理，同一分頁兩分鐘內最多一次。
+- **大陸番劇更早讀取播放清單**。播放器出現後，腳本會在原生核心初始化時同步讀取當集清單。已有內嵌清單時不重複請求。
+- **切集時取消舊請求**。同一集只改變網址參數時，保留正在讀取的清單。換集後取消上一集請求。
+- **縮短首次逾時**。首次播放清單請求逾時改為 4.8 秒，重試仍給 9 秒。若代理持續很慢，首次請求可能在回覆前被取消。前景分頁的 15 秒檢查和兩分鐘內最多重新整理一次的限制維持不變。
 
-> 番劇重試已通過 Chrome 模擬測試，尚未驗證實際代理連線。使用前請先閱讀 [Companion 的連線範圍與限制](docs/TUTORIAL.zh-TW.md#開啟前請先了解)。
+> Chrome 模擬中，核心延遲 1.4 秒、清單延遲 1.1 秒時，接管播放器約從 2.6 秒縮短至 1.4 秒。實際首幀時間仍受代理、CDN 和解碼影響。尚未以真實代理驗證。請先閱讀 [Companion 的連線範圍與限制](docs/TUTORIAL.zh-TW.md#開啟前請先了解)。
 
 ![示範](docs/demo.gif)
 
@@ -19,7 +20,7 @@ NOVA 把 B 站影片切成小段，從多個 CDN 節點同時下載。你可以�
 
 | 版本 | 功能 | 適合誰 |
 | --- | --- | --- |
-| [NOVA 0.8.1 實驗版](dist/BTR-NOVA-0.8.1-experimental.user.js) | 播放起點、NOVA 接管、地區面板與本機遙測，手動更新 | 想試新功能的使用者 |
+| [NOVA 0.8.2 實驗版](dist/BTR-NOVA-0.8.2-experimental.user.js) | 播放起點、NOVA 接管、地區面板與本機遙測，手動更新 | 想試新功能的使用者 |
 | [原版 BTR](https://github.com/MrTangLuyao/Bilibili-thread-ripper) | 原作者發布的穩定版，支援自動更新 | 希望維持原版功能的使用者 |
 | [Region Companion](region-companion/) | 搭配 NOVA 使用的選用擴充功能，透過第三方代理切換港澳台／大陸路由 | 需要切換地區的 Chrome 或 Edge 使用者 |
 
@@ -40,7 +41,7 @@ NOVA 把 B 站影片切成小段，從多個 CDN 節點同時下載。你可以�
 ## 快速開始
 
 1. 在瀏覽器裝好 [Tampermonkey](https://www.tampermonkey.net/)（Chrome、Edge、Firefox 都可以）。
-2. 選擇 [NOVA 0.8.1 實驗版](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.1-experimental.user.js) 或 [原版穩定版](https://raw.githubusercontent.com/MrTangLuyao/Bilibili-thread-ripper/main/user_scripts/bilibili-thread-ripper.user.js)，在 Tampermonkey 按「安裝」或「更新」。
+2. 選擇 [NOVA 0.8.2 實驗版](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.2-experimental.user.js) 或 [原版穩定版](https://raw.githubusercontent.com/MrTangLuyao/Bilibili-thread-ripper/main/user_scripts/bilibili-thread-ripper.user.js)，在 Tampermonkey 按「安裝」或「更新」。
 3. 打開任何一支 B 站影片。畫面角落出現粉紅色圓鈕，就代表成功了，點它可以打開設定面板。
 
 Chrome／Edge 較新的版本需要另外開啟「允許使用者指令碼」，否則腳本不會執行。完整步驟、設定說明、地區解鎖和常見問題，請看 **[使用教學](docs/TUTORIAL.zh-TW.md)**。
@@ -76,6 +77,7 @@ node dev/region-companion-test.js
 npm test
 # 使用模擬播放器與 Companion 測試 NOVA 成品
 node dev/nova-browser-test.js
+node dev/nova-episode-latency.js
 ```
 
 NOVA 的架構與介面約定在 [docs/nova/NOVA-ARCHITECTURE-AND-CONTRACTS.md](docs/nova/NOVA-ARCHITECTURE-AND-CONTRACTS.md)。原版的版本紀錄在 [CHANGELOG.md](CHANGELOG.md)，NOVA 的在 [docs/nova/CHANGELOG.md](docs/nova/CHANGELOG.md)。
