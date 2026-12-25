@@ -385,15 +385,6 @@
     attemptObserver = observer;
     return true;
   }
-  // NOVA's takeover switch (off by default) may reorder the addresses a piece tries after its
-  // first one. Registered once like the observer; it sees hosts only and answers with an
-  // order of indices, or anything else to keep this file's own order.
-  let routeAdvisor = null;
-  function registerRouteAdvisor(advisor) {
-    if (!hooksOpen || routeAdvisor || typeof advisor !== "function") return false;
-    routeAdvisor = advisor;
-    return true;
-  }
   function attemptHost(url) {
     try { return new URL(String(url)).hostname; }
     catch (_error) { return ""; }
@@ -735,30 +726,7 @@
       });
     }
 
-    // NOVA's advisor may reorder the copies after the first: the first address stays the node
-    // this piece was assigned to by speed, so pieces still spread over hosts. Its answer is
-    // copied once and used only when it is exactly a reordering of what it was given.
-    function adviseOrder(candidates, kind, pieceBytes) {
-      if (!routeAdvisor || candidates.length < 3 || (kind !== "video" && kind !== "audio")) return candidates;
-      const rest = candidates.slice(1);
-      let order = null;
-      try {
-        const answer = routeAdvisor(Object.freeze({
-          generation: attemptGeneration, kind, pieceBytes, hosts: Object.freeze(rest.map(attemptHost))
-        }));
-        if (!Array.isArray(answer)) return candidates;
-        order = Array.from(answer);
-      } catch (_error) { return candidates; }
-      if (order.length !== rest.length) return candidates;
-      const seen = new Set();
-      for (const index of order) {
-        if (!Number.isInteger(index) || index < 0 || index >= rest.length || seen.has(index)) return candidates;
-        seen.add(index);
-      }
-      return [candidates[0], ...order.map((index) => rest[index])];
-    }
-
-    function pieceCandidates(piece, resolver, preferredUrls, round, kind = "") {
+    function pieceCandidates(piece, resolver, preferredUrls, round) {
       const preferred = Array.isArray(preferredUrls) ? preferredUrls : [];
       // The first preferred address is the node this piece was assigned to by speed;
       // only a retry round moves past it.
@@ -775,7 +743,7 @@
         for (const url of resolver.ordered(piece.index)) {
           if (!candidates.includes(url)) candidates.push(url);
         }
-        return adviseOrder(candidates, kind, piece.length);
+        return candidates;
       }
       const candidates = [];
       const width = Math.max(rotatedPreferred.length, rescue.length);
@@ -827,7 +795,7 @@
           if (performance.now() - startedAt > PIECE_RETRY_WINDOW_MS) break;
           await pause(roundPause(round), signal);
         }
-        const candidates = pieceCandidates(piece, resolver, preferredUrls, round, kind);
+        const candidates = pieceCandidates(piece, resolver, preferredUrls, round);
         const limit = Math.min(8, candidates.length);
         const batchWidth = probe ? limit : 2;
         const tried = new Set();
@@ -1299,5 +1267,5 @@
     return Object.freeze({ downloadRange, applySettings, getConcurrency: () => semaphore.limit });
   }
 
-  root.__BILI_IDM_DOWNLOADER_FACTORY__ = Object.freeze({ createDownloader, createAutoConcurrency, autoConcurrency, registerAttemptObserver, registerRouteAdvisor });
+  root.__BILI_IDM_DOWNLOADER_FACTORY__ = Object.freeze({ createDownloader, createAutoConcurrency, autoConcurrency, registerAttemptObserver });
 })(globalThis);

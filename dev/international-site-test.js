@@ -37,7 +37,7 @@ async function run(browser, { block, start, signedIn = true, settingsDelayMs = 0
   try {
     await context.addInitScript(({ settings, delay, copy }) => {
       // This site's copy of the settings, which decides until the manager answers.
-      if (copy) localStorage.setItem("BTR_Userscript.sync", JSON.stringify(copy));
+      if (copy) localStorage.setItem("__BTR_STORAGE_PREFIX__sync", JSON.stringify(copy));
       window.chrome = {
         storage: {
           sync: { get(_defaults, callback) { setTimeout(() => callback({ ...settings }), delay); }, set() {}, remove() {} },

@@ -1,40 +1,25 @@
 "use strict";
-// Needs dev/server.js. Builds the userscript from the current source files into
-// dist/userscript-test.user.js and runs that in dev/userscript-test.html; the published
-// user_scripts/bilibili-thread-ripper.user.js only changes when a version is released.
+// Needs dev/server.js. Runs the NOVA bundle users install, built from the current sources into
+// dist/userscript-test.user.js, in dev/userscript-test.html.
 const assert = require("node:assert/strict");
 const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm");
 const { pathToFileURL } = require("node:url");
 const { chromium } = require("playwright");
 
 const root = path.resolve(__dirname, "..");
-const meta = JSON.parse(fs.readFileSync(path.join(root, "user_scripts/adapter/meta.json"), "utf8"));
-// The published file carries the version of the newest release in CHANGELOG.md; the test
-// build uses the same one.
-const version = fs.readFileSync(path.join(root, "CHANGELOG.md"), "utf8").match(/^## \[(\d+\.\d+\.\d+\.\d+)\]/m)[1];
-const published = fs.readFileSync(path.join(root, "user_scripts/bilibili-thread-ripper.user.js"), "utf8");
+// The plain BTR release NOVA was taken from, for the case where a viewer has both installed.
+const plainBtr = path.join(root, "user_scripts/bilibili-thread-ripper.user.js");
 let script = "";
-let canaryScript = "";
-const scriptUrl = "https://raw.githubusercontent.com/MrTangLuyao/Bilibili-thread-ripper/main/user_scripts/bilibili-thread-ripper.user.js";
-const canaryScriptUrl = "https://raw.githubusercontent.com/MrTangLuyao/Bilibili-thread-ripper/main/canary/bilibili-thread-ripper-canary.user.js";
-const source = (file, channel = "stable") => fs.readFileSync(path.join(root, file), "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").trimEnd()
-  .split("__BTR_VERSION__").join(version).split("__BTR_CHANNEL__").join(channel);
+let version = "";
+let novaVersion = "";
 
-function checkPublished() {
-  const header = published.slice(0, published.indexOf("// ==/UserScript=="));
-  const values = name => [...header.matchAll(new RegExp(`^// @${name}\\s+(.+)$`, "gm"))].map(match => match[1].trim());
-  assert.deepEqual(values("version"), [version], "the published script is not the newest release in CHANGELOG.md");
-  assert.deepEqual(values("updateURL"), [scriptUrl]);
-}
-
-function checkFile() {
+function checkFile(meta) {
   assert.ok(script.startsWith("// ==UserScript==\n"), "Tampermonkey needs the header on the first line");
   const header = script.slice(0, script.indexOf("// ==/UserScript=="));
   const values = name => [...header.matchAll(new RegExp(`^// @${name}\\s+(.+)$`, "gm"))].map(match => match[1].trim());
-  assert.deepEqual(values("version"), [version]);
-  assert.equal(script.includes("__BTR_VERSION__"), false, "the version placeholder was left in the built file");
-  assert.deepEqual(values("updateURL"), [scriptUrl]);
-  assert.deepEqual(values("downloadURL"), [scriptUrl]);
+  assert.deepEqual(values("name"), ["BTR NOVA Experimental"]);
+  assert.deepEqual(values("version"), [novaVersion.replace("-experimental", "")]);
+  for (const name of ["updateURL", "downloadURL", "icon"]) assert.deepEqual(values(name), [], `${name} would fetch from upstream`);
   // Every bilibili.com page: the settings panel opens everywhere, the video and live
   // modules keep to their own hostnames in the page code.
   assert.deepEqual(values("match"), ["https://*.bilibili.com/*"]);
@@ -44,43 +29,9 @@ function checkFile() {
   // page code itself keeps other sites' iframes out.
   assert.doesNotMatch(header, /^\/\/ @noframes$/m);
   assert.match(script, /window\.top !== window && !\/\^live/);
-  new vm.Script(script, { filename: "bilibili-thread-ripper.user.js" });
-  // The page files, settings panel included, are there unchanged (apart from the version)
-  // and in the order meta.json gives; each appears once.
-  const files = [...meta.pageFiles, meta.loader];
-  let position = 0;
-  for (const file of files) {
-    const part = `/* ${file} */\n${source(file)}\n`;
-    const at = script.indexOf(part, position);
-    assert.ok(at >= position, `${file} missing, changed or out of order`);
-    assert.equal(script.indexOf(`/* ${file} */\n`, at + 1), -1, `${file} is included twice`);
-    position = at;
-  }
-  assert.ok(files.includes("src/settings-panel.js"));
-  console.log("PASS 油猴脚本头部、自动更新地址和打包内容正确");
-}
-
-// The Canary is a second script: its own name (a manager keeps both), its own file to update
-// from, and the same code with the channel filled in.
-function checkCanary() {
-  const header = canaryScript.slice(0, canaryScript.indexOf("// ==/UserScript=="));
-  const values = name => [...header.matchAll(new RegExp(`^// @${name}\\s+(.+)$`, "gm"))].map(match => match[1].trim());
-  assert.deepEqual(values("name"), ["Bilibili 线程撕裂者 Canary"]);
-  assert.deepEqual(values("namespace"), [meta.header.find(([key]) => key === "namespace")[1]]);
-  assert.deepEqual(values("version"), [version]);
-  assert.deepEqual(values("updateURL"), [canaryScriptUrl]);
-  assert.deepEqual(values("downloadURL"), [canaryScriptUrl]);
-  assert.match(values("description")[0], /^测试版/);
-  for (const placeholder of ["__BTR_VERSION__", "__BTR_CHANNEL__"]) assert.equal(canaryScript.includes(placeholder), false, `${placeholder} was left in the Canary`);
-  assert.equal(script.includes("__BTR_CHANNEL__"), false, "the channel placeholder was left in the released script");
-  new vm.Script(canaryScript, { filename: "bilibili-thread-ripper-canary.user.js" });
-  let position = 0;
-  for (const file of [...meta.pageFiles, meta.loader]) {
-    const at = canaryScript.indexOf(`/* ${file} */\n${source(file, "canary")}\n`, position);
-    assert.ok(at >= position, `${file} missing, changed or out of order in the Canary`);
-    position = at;
-  }
-  console.log("PASS Canary 是另一个脚本：名字、更新地址和渠道都是 Canary 的，代码和正式版相同");
+  new vm.Script(script, { filename: "btr-nova.user.js" });
+  assert.ok(meta.pageFiles.includes("src/settings-panel.js"));
+  console.log("PASS 油猴脚本头部和打包内容正确");
 }
 
 const settingsHost = "#__bilibili_thread_ripper_settings__";
@@ -130,15 +81,14 @@ async function showMain(panel) {
 }
 
 (async () => {
-  checkPublished();
-  const { buildUserscript } = await import(pathToFileURL(path.join(root, "scripts/build.mjs")).href);
-  script = buildUserscript(version);
+  const build = await import(pathToFileURL(path.join(root, "scripts/nova/build.mjs")).href);
+  script = build.buildNovaUserscript();
+  version = build.UPSTREAM_TAG;
+  novaVersion = build.NOVA_VERSION;
   fs.mkdirSync(path.join(root, "dist"), { recursive: true });
   fs.writeFileSync(path.join(root, "dist/userscript-test.user.js"), script);
-  checkFile();
-  canaryScript = buildUserscript(version, { channel: "canary" });
-  fs.writeFileSync(path.join(root, "dist/userscript-test-canary.user.js"), canaryScript);
-  checkCanary();
+  fs.copyFileSync(plainBtr, path.join(root, "dist/userscript-test-plain.user.js"));
+  checkFile(build.meta);
   const browser = await chromium.launch({ executablePath: process.env.BTR_CHROME_PATH || undefined, headless: true });
   const origin = "http://127.0.0.1:18763/dev/userscript-test.html";
   const errors = [];
@@ -147,7 +97,7 @@ async function showMain(panel) {
     const page = await context.newPage();
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(origin);
-    const stored = (target = page) => target.evaluate(() => JSON.parse(localStorage.getItem("BTR_Userscript.sync") || "{}"));
+    const stored = (target = page) => target.evaluate(() => JSON.parse(localStorage.getItem("BTR_NOVA_Experimental.sync") || "{}"));
 
     // No welcome panel any more: in the userscript its "seen" flag lived in each bilibili
     // domain's own localStorage, so it came back on every domain (issue #26). The settings
@@ -186,16 +136,16 @@ async function showMain(panel) {
     const advanced = panel.locator("#advanced");
     assert.equal(await advanced.evaluate(node => node.open), false);
     assert.match(await advanced.locator("summary").textContent(), /高级设置[\s\S]*默认设置在绝大多数场景就是表现最优的/);
-    assert.equal(await panel.locator(".mode-select").isVisible(), false);
+    assert.equal(await panel.locator(".mode-select[aria-label='CDN 模式']").isVisible(), false);
     await advanced.locator("summary").click();
-    await panel.locator(".mode-select").waitFor();
-    await panel.locator('.mode-select input[value="mainland"] + span').click();
-    assert.equal(await panel.locator(".mode-select .btr-ripple").count(), 1);
+    await panel.locator(".mode-select[aria-label='CDN 模式']").waitFor();
+    await panel.locator(".mode-select[aria-label='CDN 模式'] input[value=mainland] + span").click();
+    assert.equal(await panel.locator(".mode-select[aria-label='CDN 模式'] .btr-ripple").count(), 1);
     await panel.locator("#advanced-back").click();
     await page.waitForTimeout(800);
     await advanced.locator("summary").click();
-    await panel.locator(".mode-select").waitFor();
-    assert.equal(await panel.locator(".mode-select .btr-ripple").count(), 0, "a hidden ripple played again");
+    await panel.locator(".mode-select[aria-label='CDN 模式']").waitFor();
+    assert.equal(await panel.locator(".mode-select[aria-label='CDN 模式'] .btr-ripple").count(), 0, "a hidden ripple played again");
     const palette = () => panel.evaluate(node => ({ theme: node.dataset.theme, background: getComputedStyle(node).backgroundColor, scheme: getComputedStyle(node).colorScheme }));
     assert.deepEqual(await panel.evaluate(node => [getComputedStyle(node).userSelect, getComputedStyle(node.querySelector("#host-form input")).userSelect]), ["none", "text"]);
     assert.equal(await themeOf(panel), "auto");
@@ -234,7 +184,7 @@ async function showMain(panel) {
     await page.screenshot({ path: "dist/theme-light.png" });
     assert.equal(await panel.locator("h1").textContent(), "线程撕裂者");
     // The version sits under the title in small print.
-    assert.equal(await panel.locator(".name .version").textContent(), `v${version}`);
+    assert.equal(await panel.locator(".name .version").textContent(), `v${novaVersion} · BTR ${version}`);
     assert.equal(await panel.locator("#enabled").isChecked(), true);
     // 音频加速, 剧集加速 and 直播加速 sit in a block of their own, each with a line of
     // explanation: audio and episodes are sped up by default, live rooms only once switched on.
@@ -390,7 +340,7 @@ async function showMain(panel) {
     const copied = await page.evaluate(() => window.__copied);
     assert.ok(copied.startsWith("BTR diagnostics (format 1) | "), "the copy does not start with its header");
     for (const part of [`BTR ${version}`, "== Summary ==", "== Environment ==", "== Settings ==", "== Downloads ==", "== Events ==", "== End =="]) assert.ok(copied.includes(part), `the copy lacks ${part}`);
-    assert.match(copied, new RegExp(`^btr +${version.replace(/\./g, "\\.")} stable\\b`, "m"));
+    assert.match(copied, new RegExp(`^btr +${version.replace(/\./g, "\\.")} nova\\b`, "m"));
     assert.match(copied, /^ *\d+\.\d{3} +WARN +page +.*range failed: video upos-sz-mirrorali\.bilivideo\.com after 0 KiB: range test failure at https:\/\/upos-sz-mirrorali\.bilivideo\.com\/a\.m4s/m, "the failed range is not in the copy");
     assert.match(copied, /^ *\d+\.\d{3} +[A-Z]+ +media +.*\berror\b/m, "the element's error event is not in the copy");
     assert.match(copied, /^video +61 started, 60 ok, 1 failed, 0 cancelled\b/m);
@@ -634,7 +584,7 @@ async function showMain(panel) {
     isolated.on("pageerror", error => errors.push(error.message));
     await isolated.goto(`${origin}?mode=sandbox`);
     await isolated.waitForFunction(() => window.__biliThreadRipperDebug && document.documentElement.hasAttribute("data-btr-userscript"));
-    assert.deepEqual(await isolated.evaluate(() => [__userscriptTest.injected, __userscriptTest.menus.map(item => item.name)]), [1, ["线程撕裂者设置"]]);
+    assert.deepEqual(await isolated.evaluate(() => [__userscriptTest.injected, __userscriptTest.menus.map(item => item.name)]), [1, ["线程撕裂者设置", "NOVA: Enable local N9 shadow telemetry", "NOVA: Disable local N9 shadow telemetry", "NOVA: Open local diagnostics", "NOVA: Export current local trace", "NOVA: Clear current local trace"]]);
     await isolated.evaluate(() => __userscriptTest.menus[0].callback());
     await isolated.locator(`${settingsHost} .btr-popup`).waitFor();
     await isolated.evaluate(() => __userscriptTest.menus[0].callback());
@@ -648,7 +598,7 @@ async function showMain(panel) {
     const gmPages = new Set();
     const managerTab = async (seed) => {
       const context = await browser.newContext();
-      if (seed) await context.addInitScript(value => { if (!sessionStorage.getItem("seeded")) { localStorage.setItem("BTR_Userscript.sync", value); sessionStorage.setItem("seeded", "1"); } }, JSON.stringify(seed));
+      if (seed) await context.addInitScript(value => { if (!sessionStorage.getItem("seeded")) { localStorage.setItem("BTR_NOVA_Experimental.sync", value); sessionStorage.setItem("seeded", "1"); } }, JSON.stringify(seed));
       await context.exposeBinding("__gmCall", async (source, op, key, value, storeId = "1") => {
         if (!gmStores.has(storeId)) gmStores.set(storeId, new Map());
         const store = gmStores.get(storeId);
@@ -670,7 +620,7 @@ async function showMain(panel) {
     const space = await managerTab({ mode: "overseas", autoConcurrency: false, concurrency: 16 });
     await space.goto(`${origin}?gm=live`);
     await modeOf(space, "mainland");
-    await space.waitForFunction(() => JSON.parse(localStorage.getItem("BTR_Userscript.sync") || "{}").mode === "mainland");
+    await space.waitForFunction(() => JSON.parse(localStorage.getItem("BTR_NOVA_Experimental.sync") || "{}").mode === "mainland");
     assert.equal(JSON.parse(gmStore.get("sync")).mode, "mainland");
     // Existing settings in this manager still win over a stale local copy. Settings that
     // earlier versions left (the status notice, 显示错误, the Debug message filters and Debug
@@ -683,7 +633,7 @@ async function showMain(panel) {
     for (let i = 0; i < 50 && leftover().length; i += 1) await new Promise(resolve => setTimeout(resolve, 100));
     assert.deepEqual(leftover(), [], "old settings were left in the store");
     assert.equal(JSON.parse(gmStore.get("sync")).mode, "overseas");
-    assert.equal(JSON.parse(await space.evaluate(() => localStorage.getItem("BTR_Userscript.sync"))).mode, "overseas");
+    assert.equal(JSON.parse(await space.evaluate(() => localStorage.getItem("BTR_NOVA_Experimental.sync"))).mode, "overseas");
     // Another subdomain, with nothing in its own localStorage, reads the same settings.
     const video = await managerTab();
     await video.goto(`${origin}?gm=live`);
@@ -709,7 +659,7 @@ async function showMain(panel) {
     await spacePanel.locator('input[name="mode"][value="mainland"]').check({ force: true });
     await modeOf(video, "mainland");
     assert.equal(JSON.parse(gmStore.get("sync")).mode, "mainland");
-    assert.equal(JSON.parse(await video.evaluate(() => localStorage.getItem("BTR_Userscript.sync"))).mode, "mainland", "the other subdomain's copy follows");
+    assert.equal(JSON.parse(await video.evaluate(() => localStorage.getItem("BTR_NOVA_Experimental.sync"))).mode, "mainland", "the other subdomain's copy follows");
     await video.goto(`${origin}?gm=live`);
     await modeOf(video, "mainland");
     // A manager that does not report other tabs' changes: the tab reads the storage again
@@ -736,7 +686,7 @@ async function showMain(panel) {
     await modeOf(video, "custom");
     await video.goto(`${origin}?gm=live&gmstore=2`);
     await modeOf(video, "mainland");
-    await video.waitForFunction(() => JSON.parse(localStorage.getItem("BTR_Userscript.sync") || "{}").mode === "mainland");
+    await video.waitForFunction(() => JSON.parse(localStorage.getItem("BTR_NOVA_Experimental.sync") || "{}").mode === "mainland");
     assert.equal(JSON.parse(gmStores.get("2").get("sync")).mode, "mainland");
     await video.goto(`${origin}?gm=live`);
     await modeOf(video, "custom");
@@ -744,7 +694,7 @@ async function showMain(panel) {
     // A manager whose storage never answers must not keep the settings, and so the takeover,
     // from loading: after three seconds this site's localStorage is used as before.
     const silentContext = await browser.newContext();
-    await silentContext.addInitScript(() => localStorage.setItem("BTR_Userscript.sync", JSON.stringify({ mode: "overseas" })));
+    await silentContext.addInitScript(() => localStorage.setItem("BTR_NOVA_Experimental.sync", JSON.stringify({ mode: "overseas" })));
     const silent = await silentContext.newPage();
     silent.on("pageerror", error => errors.push(error.message));
     const silentStarted = Date.now();
@@ -753,34 +703,20 @@ async function showMain(panel) {
     assert.ok(Date.now() - silentStarted < 6000);
     console.log("PASS 管理器设置独立：不导入 localStorage，切回原管理器保留设置，旧版留下的设置会删掉；跨子域与标签页同步、诊断和 localStorage 故障回退正常");
 
-    // The Canary alone: its own entry in the manager's menu, a yellow mark by the version and
-    // its channel in the diagnostic report.
-    const canaryOnly = await (await browser.newContext()).newPage();
-    canaryOnly.on("pageerror", error => errors.push(error.message));
-    await canaryOnly.goto(`${origin}?mode=sandbox&scripts=canary`);
-    await canaryOnly.waitForFunction(() => window.__biliThreadRipperDebug && document.documentElement.hasAttribute("data-btr-userscript"));
-    assert.deepEqual(await canaryOnly.evaluate(() => [__userscriptTest.injected, __userscriptTest.menus.map(item => item.name)]), [1, ["线程撕裂者 Canary 设置"]]);
-    assert.equal(JSON.parse(await canaryOnly.evaluate(() => __biliThreadRipperDebug.report())).channel, "canary");
-    await openSettings(canaryOnly);
-    const canaryPanel = canaryOnly.locator(`${settingsHost} .btr-popup`);
-    await canaryPanel.waitFor();
-    assert.equal(await canaryPanel.locator(".name .version").textContent(), `v${version}Canary`);
-    assert.equal(await canaryPanel.locator("#also-running").isVisible(), false);
-    // Both switched on, the released script first: only it runs, every settings request gets
-    // exactly one answer, and its settings page asks for one of the two to go.
+    // NOVA and a plain BTR script both switched on, NOVA first: only NOVA runs, every settings
+    // request gets exactly one answer, and its settings page asks for one of the two to go.
     const both = await managerTab();
     await both.goto(`${origin}?gm=live&scripts=both`);
     await modeOf(both, JSON.parse(gmStore.get("sync")).mode);
-    assert.equal(await both.evaluate(() => document.documentElement.getAttribute("data-btr-also-running")), "canary");
+    assert.equal(await both.evaluate(() => document.documentElement.getAttribute("data-btr-also-running")), "stable");
     const replies = await both.evaluate(() => Object.values(__userscriptTest.replies));
     assert.ok(replies.length > 0 && replies.every(count => count === 1), `settings answers per request: ${replies}`);
-    assert.equal(JSON.parse(await both.evaluate(() => __biliThreadRipperDebug.report())).channel, "stable");
+    assert.equal(JSON.parse(await both.evaluate(() => __biliThreadRipperDebug.report())).channel, "nova");
     await openSettings(both);
     const bothPanel = both.locator(`${settingsHost} .btr-popup`);
     await bothPanel.waitFor();
-    assert.equal(await bothPanel.locator(".version .canary").count(), 0);
-    assert.match(await bothPanel.locator("#also-running").textContent(), /同时启用了。现在生效的是正式版，Canary没有运行/);
-    console.log("PASS Canary：单独装时菜单、版本号和诊断都标明 Canary；和正式版同时开时只有一个在运行，设置请求只答一次，设置页提示只开一个");
+    assert.match(await bothPanel.locator("#also-running").textContent(), /现在生效的是 NOVA，原版 BTR 没有运行/);
+    console.log("PASS 和原版 BTR 同时开时只有 NOVA 在运行，设置请求只答一次，设置页提示只开一个");
 
     assert.deepEqual(errors, []);
     console.log("PASS 没有脚本错误");

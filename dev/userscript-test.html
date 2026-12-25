@@ -14,9 +14,8 @@
     // unsafeWindow is another object and the manager provides its menu and injection APIs.
     const sandbox = new URLSearchParams(location.search).get("mode") === "sandbox";
     const gm = new URLSearchParams(location.search).get("gm");
-    // ?scripts=canary: only the Canary is installed; ?scripts=both: the released script and the
-    // Canary are both switched on, in that order.
-    const scripts = new URLSearchParams(location.search).get("scripts") || "stable";
+    // ?scripts=both: NOVA and a plain BTR script are both switched on, in that order.
+    const scripts = new URLSearchParams(location.search).get("scripts") || "nova";
     // ?gmstore=2: another manager's storage, empty at first (a viewer who moved to another one).
     window.__gmStoreId = new URLSearchParams(location.search).get("gmstore") || "1";
     history.replaceState(null, "", "/video/BV1userA0001");
@@ -82,7 +81,7 @@
         return element;
       };
     }
-    for (const file of scripts === "both" ? ["userscript-test", "userscript-test-canary"] : [scripts === "canary" ? "userscript-test-canary" : "userscript-test"]) {
+    for (const file of scripts === "both" ? ["userscript-test", "userscript-test-plain"] : ["userscript-test"]) {
       document.write(`<script src="/dist/${file}.user.js"><\/script>`);
     }
   </script>

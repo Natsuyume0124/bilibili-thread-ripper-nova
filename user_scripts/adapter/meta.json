@@ -1,16 +1,13 @@
 {
   "header": [
-    ["name", "Bilibili 线程撕裂者"],
-    ["namespace", "https://github.com/MrTangLuyao/Bilibili-thread-ripper"],
+    ["name", "BTR NOVA Experimental"],
+    ["namespace", "https://btr-nova.invalid/experimental"],
     ["version", "{version}"],
-    ["description", "解决海外B站卡顿的最后一个脚本"],
-    ["icon", "https://raw.githubusercontent.com/MrTangLuyao/Bilibili-thread-ripper/main/icons/icon-128.png"],
+    ["description", "Bilibili 线程撕裂者的实验分支：更快的起播与拖动、番剧地区代理面板，本机 NOVA 遥测默认关闭"],
     ["author", "MrTangLuyao"],
     ["license", "MIT"],
-    ["homepageURL", "https://github.com/MrTangLuyao/Bilibili-thread-ripper"],
-    ["supportURL", "https://github.com/MrTangLuyao/Bilibili-thread-ripper/issues"],
-    ["updateURL", "https://raw.githubusercontent.com/MrTangLuyao/Bilibili-thread-ripper/main/user_scripts/bilibili-thread-ripper.user.js"],
-    ["downloadURL", "https://raw.githubusercontent.com/MrTangLuyao/Bilibili-thread-ripper/main/user_scripts/bilibili-thread-ripper.user.js"],
+    ["homepageURL", "{repository}"],
+    ["supportURL", "{repository}/issues"],
     ["match", "https://*.bilibili.com/*"],
     ["run-at", "document-start"],
     ["grant", "GM_registerMenuCommand"],
@@ -29,6 +26,16 @@
     "src/cdn-resolver.js",
     "src/sidx.js",
     "src/idm-downloader.js",
+    "src/nova/playback-start.js",
+    "src/nova/feature-flags.js",
+    "src/nova/telemetry.js",
+    "src/nova/buffer-forecaster.js",
+    "src/nova/transport-observer.js",
+    "src/nova/command-mac.js",
+    "src/nova/legacy-adapter.js",
+    "src/nova/page-bootstrap.js",
+    "src/region/region-control.js",
+    "src/region/region-bootstrap.js",
     "src/native-mse-player.js",
     "src/native-range-transport.js",
     "src/runtime-notices.js",
@@ -41,6 +48,9 @@
     "src/replay-hook.js",
     "src/bridge.js"
   ],
-  "loader": "user_scripts/adapter/loader.js",
-  "output": "user_scripts/bilibili-thread-ripper.user.js"
+  "managerFiles": [
+    "src/nova/command-key.js",
+    "user_scripts/adapter/loader.js",
+    "src/nova/manager-bootstrap.js"
+  ]
 }

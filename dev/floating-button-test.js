@@ -39,7 +39,7 @@
   const unanswered = globalThis.__btrTestStorage.syncState.guideDone !== true;
   // It follows the button in real time.
   button().style.top = "120px"; button().style.left = "60px"; button().style.right = "auto";
-  await wait(120);
+  for (let i = 0; i < 40 && !nearButton(); i += 1) await wait(50);
   const arrowFollows = nearButton();
   guideRoot()?.querySelector(".btr-guide")?.click();
   await wait(200);

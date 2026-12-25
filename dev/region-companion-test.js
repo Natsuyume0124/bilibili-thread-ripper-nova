@@ -113,7 +113,7 @@ function chromiumSanitizedPacInput(actualUrl) {
   const workerSource = fs.readFileSync(path.resolve(root, "region-companion/src/service-worker.js"), "utf8");
   const contentBridge = fs.readFileSync(path.resolve(root, "region-companion/src/content-bridge.js"), "utf8");
   // The experimental build's panel says what the route covers before it is turned on.
-  const panelSource = fs.readFileSync(path.resolve(root, "scripts/nova/build.mjs"), "utf8");
+  const panelSource = fs.readFileSync(path.resolve(root, "src/settings-panel.js"), "utf8");
   assert.match(panelSource, /www\.bilibili\.com 和 api\.bilibili\.com 的所有 HTTPS 連線都會經過第三方代理/);
   assert.match(panelSource, /看不到內容和 Cookie/);
   assert.match(panelSource, /影片 CDN 仍然直連/);

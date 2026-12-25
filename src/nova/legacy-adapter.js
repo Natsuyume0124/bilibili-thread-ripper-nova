@@ -14,17 +14,10 @@
   const freeze = Object.freeze;
 
   const PREFERENCE_KEY = "n9TelemetryEnabled";
-  const TAKEOVER_PREFERENCE_KEY = "novaTakeoverEnabled";
   // What each NOVA module does in this build, shown with the diagnostics.
   const MODULE_STATUS = freeze({
-    n1: "uses validated ranges and attributable failures; with takeover on, ranks comparable backups and preserves cold-route order",
     n2: "learns delivery times; forecasts the playable buffer (uncalibrated, display only)",
-    n3: "not connected: startup control requires a calibrated N2 stall probability",
-    n4: "not connected: smaller pieces cost extra round trips on slow routes",
-    n5: "not connected: its stricter hedge policy permits fewer rescues",
-    n6: "not connected: persistent video storage stays off",
-    n7: "not connected: pacing can add delay",
-    n8: "no code"
+    n9: "records a local trace in memory while it is switched on"
   });
   const VIDEO_EVENTS = freeze({
     loadstart: "media_load_start",
@@ -246,14 +239,7 @@
     catch (_error) { return false; }
   }
 
-  // The takeover switch's setter is returned beside the session, never put on an object a page
-  // script can reach, nor in a shared map a patched prototype could read: only the userscript
-  // menu, through the page bridge, can change how BTR downloads.
   function createSession(options = {}) {
-    return openSession(options).session;
-  }
-
-  function openSession(options = {}) {
     const doc = options.document || root?.document || null;
     const clock = typeof options.clock === "function" ? options.clock : monotonicClock;
     const rawFlags = flagsApi.createFeatureFlags();
@@ -270,12 +256,6 @@
         transportSession?.sync?.();
         return result;
       },
-      setShadowRouteIntelligence(enabled) { return flags.set("n1RouteIntelligence", enabled); },
-      setShadowBufferForecast(enabled) { return flags.set("n2BufferForecast", enabled); },
-      setShadowStartupPolicy(enabled) { return flags.set("n3StartupPolicy", enabled); },
-      setShadowRangePolicy(enabled) { return flags.set("n4RangePolicy", enabled); },
-      setShadowHedgeController(enabled) { return flags.set("n5HedgeController", enabled); },
-      setShadowFlowPacer(enabled) { return flags.set("n7FlowPacer", enabled); },
       enableShadowTelemetry() { return flags.set("n9Telemetry", true); },
       disableShadowTelemetry() { return flags.set("n9Telemetry", false); }
     });
@@ -361,12 +341,6 @@
       transportSession?.clear?.();
     }
 
-    function setTakeover(enabled) {
-      const result = rawFlags.setControlledMode(enabled === true);
-      transportSession?.sync?.();
-      return result;
-    }
-
     function setFlag(name, enabled) {
       return flags.set(name, enabled);
     }
@@ -386,7 +360,6 @@
       for (const event of snapshot.events) counts[event.type] = (counts[event.type] || 0) + 1;
       return freeze({
         enabled: flags.isEnabled("n9Telemetry"),
-        takeover: flags.isEnabled("controlledMode"),
         storage: "memory-only",
         eventCount: snapshot.eventCount,
         estimatedBytes: snapshot.estimatedBytes,
@@ -400,7 +373,7 @@
       });
     }
 
-    const session = freeze({
+    return freeze({
       flags,
       telemetry,
       transportObserver: transportSession,
@@ -413,7 +386,6 @@
       startObservation,
       stopObservation
     });
-    return { session, setTakeover };
   }
 
   function renderDashboard(doc, session) {
@@ -462,35 +434,12 @@
     }
   }
 
-  // Why N1 left BTR's order as it was, in the panel's words; any other reason shows as is.
-  const FALLBACK_LABELS = freeze({
-    not_learned_yet: "還在學習", other_player: "換了播放器", single_route: "只有一個節點",
-    ambiguous_same_host: "節點重複", invalid_request: "請求不適用", invalid_proposal: "建議不適用",
-    n1_error: "N1 出錯", n1_fallback: "樣本不足"
-  });
-
-  // One line for BTR's settings panel: is the takeover on, and is it doing anything.
-  function describeTakeover(session) {
-    let takeover = null;
-    try { takeover = session?.summary?.().transport?.takeover || null; } catch (_error) { takeover = null; }
-    if (!takeover) return "無法使用：下載器沒有連上 NOVA";
-    if (!takeover.enabled) return "關閉 · 使用 BTR 原本的節點順序";
-    if (!takeover.asked) return "開啟 · 等待下載";
-    let line = `開啟 · 已調整 ${takeover.applied}/${takeover.asked} 次備用節點順序`;
-    let top = null;
-    for (const [reason, count] of Object.entries(takeover.fallbacks || {})) {
-      if (!top || count > top[1]) top = [reason, count];
-    }
-    if (top) line += ` · 未調整主因：${FALLBACK_LABELS[top[0]] || top[0]}（${top[1]}）`;
-    return line;
-  }
-
   let pageBridgeInstalled = false;
   let pageBridge = null;
 
   function isManagerCommand(command) {
     return command === "enable" || command === "disable" || command === "diagnostics" || command === "export"
-      || command === "clear" || command === "takeover-on" || command === "takeover-off";
+      || command === "clear";
   }
 
   // One bridge per page load. The first call is BTR's own, from the page code it injects at
@@ -517,7 +466,6 @@
     const authStatus = mac ? "ready" : "unavailable";
     let ready = false;
     let session = null;
-    let setTakeover = null;
     let lastSequence = 0;
     const state = freeze({
       get ready() { return ready; },
@@ -537,8 +485,6 @@
       else if (command === "diagnostics") renderDashboard(doc, session);
       else if (command === "export") downloadTrace(doc, session, pageRoot.Blob, pageRoot.URL);
       else if (command === "clear") session.clear();
-      else if (command === "takeover-on") setTakeover(true);
-      else if (command === "takeover-off") setTakeover(false);
     }
 
     function onCommand(event) {
@@ -568,18 +514,8 @@
       if (ready || !doc.documentElement) return ready;
       try {
         // Always this bridge's own session: one found on the page's global object is not adopted.
-        const opened = openSession({ document: doc, clock: options.clock, MutationObserver: options.MutationObserver, transportBridge: options.transportBridge });
-        session = opened.session;
-        setTakeover = opened.setTakeover;
+        session = createSession({ document: doc, clock: options.clock, MutationObserver: options.MutationObserver, transportBridge: options.transportBridge });
         pageRoot.__BTR_NOVA_SESSION__ = session;
-        // BTR's settings panel shows the switch and what it is doing. It only reads: the switch
-        // itself is handled by the manager, which sees the user's real click.
-        try {
-          options.panelView?.(freeze({
-            isOn: () => session.flags.isEnabled("controlledMode"),
-            describe: () => describeTakeover(session)
-          }));
-        } catch (_error) {}
         if (mac) doc.addEventListener("btr-nova-manager-command", onCommand);
         ready = true;
         doc.documentElement.setAttribute?.("data-btr-nova-page-ready", "1");
@@ -614,31 +550,19 @@
   async function bootstrap(options = {}) {
     const doc = options.document || root?.document || null;
     const manager = options.managerApi || null;
-    const { session, setTakeover } = openSession({ document: doc, clock: options.clock, MutationObserver: options.MutationObserver, transportBridge: options.transportBridge });
+    const session = createSession({ document: doc, clock: options.clock, MutationObserver: options.MutationObserver, transportBridge: options.transportBridge });
     try {
       if (typeof manager?.getValue === "function" && await manager.getValue(PREFERENCE_KEY, false) === true) session.enable();
     } catch (_error) {
       // A broken local preference API leaves N9 disabled.
     }
-    try {
-      if (typeof manager?.getValue === "function" && await manager.getValue(TAKEOVER_PREFERENCE_KEY, false) === true) setTakeover(true);
-    } catch (_error) {
-      // and the takeover switch off.
-    }
-
     const savePreference = async (enabled) => {
       try { if (typeof manager?.setValue === "function") await manager.setValue(PREFERENCE_KEY, enabled === true); }
-      catch (_error) {}
-    };
-    const saveTakeover = async (enabled) => {
-      try { if (typeof manager?.setValue === "function") await manager.setValue(TAKEOVER_PREFERENCE_KEY, enabled === true); }
       catch (_error) {}
     };
     const commands = [
       ["NOVA: Enable local N9 shadow telemetry", async () => { session.enable(); await savePreference(true); }],
       ["NOVA: Disable local N9 shadow telemetry", async () => { session.disable(); await savePreference(false); }],
-      ["NOVA 接管（實驗）：開啟", async () => { setTakeover(true); await saveTakeover(true); }],
-      ["NOVA 接管（實驗）：關閉", async () => { setTakeover(false); await saveTakeover(false); }],
       ["NOVA: Open local diagnostics", () => renderDashboard(doc, session)],
       ["NOVA: Export current local trace", () => downloadTrace(doc, session, options.Blob, options.URL)],
       ["NOVA: Clear current local trace", () => session.clear()]
@@ -655,7 +579,6 @@
 
   return freeze({
     PREFERENCE_KEY,
-    TAKEOVER_PREFERENCE_KEY,
     MODULE_STATUS,
     VIDEO_EVENTS,
     bufferAheadSeconds,

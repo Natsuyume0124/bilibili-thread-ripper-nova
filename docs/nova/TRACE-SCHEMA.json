@@ -14,7 +14,7 @@
         "can_play", "play_requested", "playing", "paused", "rate_changed", "seek_started",
         "seek_completed", "stall_started", "stall_recovered", "media_ended", "media_error",
         "page_hidden", "page_visible", "first_frame_presented", "frame_telemetry_unsupported",
-        "network_sample"
+        "network_sample", "network_stalled", "playback_waiting", "stall_interrupted", "media_emptied"
       ]
     },
     "ready_state": { "type": "integer", "minimum": 0, "maximum": 4 },

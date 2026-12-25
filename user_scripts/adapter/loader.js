@@ -5,8 +5,8 @@
 // isolated content world and unsafeWindow may be absent or equal to that isolated window, so
 // injecting into the page is the only reliable way to reach Bilibili's player and fetch.
 const LOADED = "data-btr-userscript";
-// Which of the two scripts this is: the released one, or the Canary built from main.
-const CHANNEL = "__BTR_CHANNEL__" === "canary" ? "canary" : "stable";
+// What this script calls itself to a plain BTR script that is also switched on.
+const CHANNEL = "nova";
 // Left on the page by the one of the two that found the other already running.
 const ALSO_RUNNING = "data-btr-also-running";
 
@@ -67,7 +67,7 @@ function injected() {
 }
 
 function inject() {
-  const source = `(${pageCode})();`;
+  const source = `(${pageCode})();`.split("__BTR_NOVA_COMMAND_KEY__").join(__btrNovaCommandKey);
   // Prefer the manager's own injection, which also works on pages with a strict CSP.
   if (typeof GM_addElement === "function") {
     try { GM_addElement(document.documentElement, "script", { textContent: source })?.remove?.(); }
@@ -85,7 +85,7 @@ function inject() {
 }
 
 function start() {
-  // The released script and the Canary may both be installed and switched on. Only the one
+  // A plain BTR script and NOVA may both be installed and switched on. Only the one
   // that starts first runs: two would answer every settings request from two different
   // stores. The other leaves its mark for the settings page, which asks for one to go.
   if (injected()) {
@@ -115,5 +115,5 @@ else {
 let topLevelFrame = true;
 try { topLevelFrame = window.self === window.top; } catch (_error) {}
 if (typeof GM_registerMenuCommand === "function" && topLevelFrame) {
-  GM_registerMenuCommand(CHANNEL === "canary" ? "线程撕裂者 Canary 设置" : "线程撕裂者设置", () => document.dispatchEvent(new CustomEvent("btr-userscript-open-settings")));
+  GM_registerMenuCommand("线程撕裂者设置", () => document.dispatchEvent(new CustomEvent("btr-userscript-open-settings")));
 }
