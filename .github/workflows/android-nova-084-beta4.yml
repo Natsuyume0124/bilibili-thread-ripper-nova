@@ -1,0 +1,64 @@
+name: Publish NOVA 0.8.4-beta.4
+on:
+  push:
+    branches: ['beta/android-0.8.4-beta.4']
+    paths:
+      - .github/workflows/android-nova-084-beta4.yml
+      - android/PiliPlus-NOVA-0.8.4-beta.4-arm64-v8a.zip
+permissions:
+  contents: write
+jobs:
+  prerelease:
+    if: github.repository == 'Natsuyume0124/bilibili-thread-ripper-nova'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch packages at the exact commit and verify all digests
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=PiliPlus-NOVA-0.8.4-beta.4
+          web=BTR-NOVA-Extension-0.8.4-beta.4
+          for path in "android/$app-arm64-v8a.zip" "android/$app-source.zip" "dist/$web.zip" "dist/$web-source.zip"; do
+            curl -fsSL --retry 5 --retry-all-errors --output "${path##*/}" "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/$path"
+          done
+          echo "593473b650d9f87c639a2a0fd83f8477263792b995d89b94602d6ea0185cd137  $app-arm64-v8a.zip" | sha256sum --check
+          unzip -p "$app-arm64-v8a.zip" "$app-arm64-v8a.apk" > "$app-arm64-v8a.apk"
+          echo "31675a7fe29ccbbf1de6b33b568b70642623122d6f1193e73bece778e5d8bffa  $app-arm64-v8a.apk" > SHA256SUMS
+          echo "14df3b986cc7383d2dd27c5da2b022b6b3d7c1783840deb4912b287a2be23219  $app-source.zip" >> SHA256SUMS
+          echo "798bab086ecbd88a65fed0ac894961c63404dc723aed4c0b810d61dfe361e438  $web.zip" >> SHA256SUMS
+          echo "5dfcd5a21aa3b3e0724ebae5d7f6e1505b402d654b804e488f424e6e0f483eb8  $web-source.zip" >> SHA256SUMS
+          sha256sum --check SHA256SUMS
+          cat > release.md <<'NOTES'
+          **Android ARM64 · 10009**　｜　**Edge／Chrome · 0.8.4-beta.4**
+
+          ### 測試 App 內更新
+
+          - 已安裝 0.8.4-beta.2 或 beta.3，請在「設定 → 關於」開啟「接收測試版更新」，再按「檢查更新」。依 Android 提示安裝後，回到「關於」確認顯示 **0.8.4-beta.4 · 10009**。
+          - beta.1 可在「设置 → 其它设置」開啟測試版更新，再到「关于」點「当前版本」。
+          - 已安裝 beta.4 不會重複收到同版通知。使用 2.2.1.nova.5 或更早版號者，請手動安裝下方 ARM64 APK。未開啟測試通道的裝置會略過此版。
+
+          ### 本次變更
+
+          - 一般影片也能自動判斷地區。先直連，收到明確地區限制後再試大陸、港澳台。一般影片不沿用番劇的同季路線紀錄。
+          - **Android** 在一般影片播放頁選「⋮ → 一般影片地區解鎖 → 自動判斷 → 套用並播放」。一般影片和番劇設定分開儲存，預設關閉。包含 beta.3 的 NOVA 圖示與自訂主畫面捷徑。
+          - **擴充程式** 在工具列選「播放地區 → 自動」。一般影片和番劇共用設定，已整合 Region Companion。
+
+          ### 安裝擴充程式
+
+          1. 下載 **BTR-NOVA-Extension-0.8.4-beta.4.zip**，解壓縮到固定位置。先關閉舊版地區代理，再停用油猴裡的 BTR／NOVA 腳本及舊 Region Companion。
+          2. 到 `edge://extensions` 或 `chrome://extensions`，開啟開發人員模式，按「載入未封裝項目」，選擇直接包含 `manifest.json` 的資料夾。從 beta.3 升級可將檔案覆蓋到原載入位置，再按「重新載入」。
+          3. 固定 NOVA 到工具列，重新整理 B 站頁面。此安裝方式需手動更新。
+
+          地區功能使用第三方 paymentwiser.com 代理，可能失效。App 限定播放清單，瀏覽器自動模式會短暫影響同一設定檔的 api.bilibili.com 連線，手動模式還會影響 www.bilibili.com。用完請選「關閉」。會員、購買和 DRM 等播放權限仍適用。
+
+          下方附 SHA256SUMS、Android 完整對應原始碼（GPL v3）及擴充程式原始碼（MIT）。如需自行建置 Android，請參閱 App 原始碼內的 NOVA-ANDROID.md。
+          NOTES
+      - name: Publish only to the beta channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create android-0.8.4-beta.4 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --latest=false --title 'NOVA 0.8.4-beta.4 · Android 與瀏覽器擴充程式 · 一般影片自動選區' \
+            --notes-file release.md PiliPlus-NOVA-0.8.4-beta.4-arm64-v8a.apk PiliPlus-NOVA-0.8.4-beta.4-source.zip \
+            BTR-NOVA-Extension-0.8.4-beta.4.zip BTR-NOVA-Extension-0.8.4-beta.4-source.zip SHA256SUMS
