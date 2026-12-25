@@ -8,6 +8,20 @@
 
 PiliPlus NOVA 採用獨立套件與簽章。從 0.8.4 開始，App 與網頁版採用相同的版本命名方式，兩邊各自發布。Android 更新時會檢查遞增的建置號碼，所以從 `nova.5`（10005）安裝 `0.8.4-beta.2`（10007）屬於升級。
 
+### 0.8.4 · 一般影片和番劇分開選區
+
+**正式版 · 10012**　[發行頁](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.4) · [APK](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/PiliPlus-NOVA-0.8.4-arm64-v8a.apk) · [完整原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/PiliPlus-NOVA-0.8.4-source.zip) · [SHA-256](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/SHA256SUMS)
+
+本版收錄通過驗收的 beta.6 功能，沿用同一套件名稱及簽章。0.8.4 測試版兩個更新通道都能升級，nova.5 或更早版本需手動覆蓋安裝一次。
+
+| 測試版本 | 發布狀態 | 主要變更 |
+| --- | --- | --- |
+| beta.6 · 10011 | 本機測試 | 一般影片的作者、播放數和簡介跟隨播放地區。自動模式在查無影片時補查一次，切換地區會更新簡介，換片時取消舊請求。 |
+| [beta.4 · 10009](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.4-beta.4) | 公開測試 | 一般影片也能自動或手動選區。一般影片與番劇各自儲存偏好，避免誤用番劇的同季紀錄。 |
+| beta.3 · 10008 | 本機測試 | 更新 NOVA 啟動圖示和關於頁，支援自選圖片、裁切及主畫面捷徑。 |
+
+beta.5 只更新瀏覽器擴充程式。
+
 ### 0.8.4-beta.2 · 繁中介面與關於頁
 
 **公開測試版 · 10007**　[發行頁](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.4-beta.2) · [APK](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4-beta.2/PiliPlus-NOVA-0.8.4-beta.2-arm64-v8a.apk) · [對應原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4-beta.2/PiliPlus-NOVA-0.8.4-beta.2-source.zip) · [SHA-256](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4-beta.2/SHA256SUMS)
@@ -67,7 +81,20 @@ PiliPlus NOVA 採用獨立套件與簽章。從 0.8.4 開始，App 與網頁版�
 
 ## 網頁版版本紀錄
 
-下面列出 NOVA 分支的變更。網頁版由腳本管理器更新，Android 的「接收測試版更新」不會影響瀏覽器。需要回退時，請先關閉該腳本的自動更新，再安裝指定版本。
+下面列出 NOVA 分支的變更。未封裝擴充程式需手動更新，油猴版由腳本管理器更新，Android 的「接收測試版更新」不會影響瀏覽器。需要回退時，請先關閉該腳本的自動更新，再安裝指定版本。
+
+### 0.8.4 · 獨立瀏覽器擴充程式
+
+**正式版 · Edge／Chrome**　[下載 ZIP](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/BTR-NOVA-Extension-0.8.4.zip) · [安裝教學](../../extension/) · [完整原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/BTR-NOVA-Extension-0.8.4-source.zip)
+
+整合 beta.6 驗收內容。瀏覽器內部版本號為 0.8.4.7，面板顯示 0.8.4。這個包已包含 Region Companion，舊版油猴通道維持 0.8.3。
+
+| 測試版本 | 發布狀態 | 主要變更 |
+| --- | --- | --- |
+| beta.6 | 本機測試 | 自動模式在番劇搜尋空白時補查一次並顯示連結。切換搜尋詞後會捨棄舊結果。即使標籤數字為 0，只要原頁已有卡片就保留原結果。 |
+| beta.5 | 本機測試 | 一般影片頁出現三秒回首頁倒數時，替使用者取消跳轉，提供單次重試及預設關閉的自動重試。支援繁簡中文網址。 |
+| [beta.4](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.4-beta.4) | 公開測試 | 自動模式支援一般影片和番劇，先直連，遇地區限制再切換，清單請求結束後釋放暫時代理。 |
+| beta.3 | 本機測試 | 將 BTR、NOVA 設定和 Region Companion 整合為 Manifest V3 擴充程式。工具列可直接調整播放起點與地區。 |
 
 ### 0.8.4-beta.1 · 番劇自動判斷地區
 

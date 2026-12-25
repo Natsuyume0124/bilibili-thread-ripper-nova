@@ -1,0 +1,60 @@
+name: Publish NOVA 0.8.4
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/nova-084.yml
+      - android/PiliPlus-NOVA-0.8.4-arm64-v8a.zip
+permissions:
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'Natsuyume0124/bilibili-thread-ripper-nova'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch packages at the exact commit and verify all digests
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=PiliPlus-NOVA-0.8.4
+          web=BTR-NOVA-Extension-0.8.4
+          for path in "android/$app-arm64-v8a.zip" "android/$app-source.zip" "dist/$web.zip" "dist/$web-source.zip"; do
+            curl -fsSL --retry 5 --retry-all-errors --output "${path##*/}" "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/$path"
+          done
+          echo "8f8ad76e6447dae7bde09542258f8d5c48d5415d666f3fa1dbcc45f4c65b2d82  $app-arm64-v8a.zip" | sha256sum --check
+          unzip -p "$app-arm64-v8a.zip" "$app-arm64-v8a.apk" > "$app-arm64-v8a.apk"
+          echo "ad34d639e73a02ee72c69c663824ae3ad66c18878681f7a853bdb944cc09ee0c  $app-arm64-v8a.apk" > SHA256SUMS
+          echo "3ae14473228885033e1193061a00bc8f85bd87a3a555456e7fcdd5f6850e1c37  $app-source.zip" >> SHA256SUMS
+          echo "760be7768bf4bfc2956f93d2cdea7c5d7773e6eb18cb040a516f90e4ca6b4e6a  $web.zip" >> SHA256SUMS
+          echo "eb5197fdad6b9c3c647148affc431818e14569e562e99e84dbac8aa471b56e79  $web-source.zip" >> SHA256SUMS
+          sha256sum --check SHA256SUMS
+          cat > release.md <<'NOTES'
+          **NOVA 0.8.4 正式版**　Android ARM64 · 10012　｜　Edge／Chrome · 0.8.4.7
+
+          ### Android
+
+          - 下載下方 **PiliPlus-NOVA-0.8.4-arm64-v8a.apk**。0.8.4 Beta 使用者可在「設定 → 關於」檢查更新，正式和測試通道都能收到。nova.5 或更早版本請手動覆蓋安裝一次。
+          - 台灣繁體中文介面、新版關於頁與自訂主畫面圖示。播放頁「⋮」可設定每支影片從頭播放。
+          - 一般影片和番劇可分開設定自動選區。簡介、作者和統計跟隨一般影片地區，修正影片能播但簡介空白的情況。
+
+          ### Edge 與 Chrome
+
+          1. 下載 **BTR-NOVA-Extension-0.8.4.zip**，解壓縮至固定位置。關閉舊版地區代理並停用舊版腳本與獨立 Region Companion。
+          2. 開啟 `edge://extensions` 或 `chrome://extensions`，啟用開發人員模式，按「載入未封裝項目」，選取含 `manifest.json` 的資料夾。從 Beta 升級請覆蓋原資料夾並按「重新載入」。
+          3. 重新整理 B 站。工具列選「播放地區 → 自動」，遇到空白的番劇搜尋頁時會補查大陸一次。一般影片消失時可取消回首頁倒數，自動重試需另外開啟。
+
+          地區功能預設關閉。使用第三方 paymentwiser.com 代理時，同一瀏覽器設定檔中其他分頁的 API 或影片頁連線也可能受影響。仍需符合會員、購買與播放權限。
+
+          [擴充程式教學](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/tree/main/extension) · [Android 安裝說明](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/tree/main/android) · [歷代更新](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/blob/main/docs/nova/CHANGELOG.md)
+
+          下方附兩份對應的 source.zip 和 SHA256SUMS。Android 採 GPL v3，網頁版採 MIT。油猴版更新通道維持 0.8.3。
+          NOTES
+      - name: Publish the stable Android and browser packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create android-0.8.4 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest --title 'NOVA 0.8.4 正式版 · Android 與 Edge／Chrome 擴充程式' \
+            --notes-file release.md PiliPlus-NOVA-0.8.4-arm64-v8a.apk PiliPlus-NOVA-0.8.4-source.zip \
+            BTR-NOVA-Extension-0.8.4.zip BTR-NOVA-Extension-0.8.4-source.zip SHA256SUMS

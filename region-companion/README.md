@@ -1,5 +1,7 @@
 # Region Companion 安裝與使用教學
 
+> **Edge／Chrome 使用者**　[0.8.4 擴充程式](../extension/) 已整合 Region Companion。以下教學適用於舊版油猴方案，請勿與 0.8.4 同時啟用。
+
 **[下載 Region Companion ZIP（2026.10.1.0）](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-Region-Companion-2026.10.1.0.zip)** · [安裝 NOVA 網頁版](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-latest.user.js) · [網頁版完整教學](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/blob/main/docs/TUTORIAL.zh-TW.md)
 
 想看大陸限定番劇時，請在 **B 站番劇頁 → 粉紅色 BTR 圓鈕 → 地區解鎖 → 大陸** 切換。第一次使用要先裝好網頁版腳本和這個擴充功能。裝好後直接在 BTR 面板操作，工具列沒有獨立的切換視窗。

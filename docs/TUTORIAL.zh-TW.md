@@ -1,5 +1,7 @@
 # 使用教學
 
+> **Edge／Chrome 使用者**　[0.8.4 擴充程式](../extension/) 已整合 Region Companion。以下教學適用於舊版油猴方案，請勿與 0.8.4 同時啟用。
+
 這份教學適用於 **NOVA 0.8.3 Experimental**（基於 BTR 2026.12.9.1）。已安裝舊版 NOVA 的使用者可直接[更新腳本](#2-安裝腳本)。
 
 - [1. 安裝 Tampermonkey](#1-安裝-tampermonkey)
