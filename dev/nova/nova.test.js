@@ -67,7 +67,7 @@ test("telemetry is the only flag and it starts off", () => {
   assert.deepEqual(flags.snapshot(), { n9Telemetry: false, shadowMode: false });
 });
 
-test("the bundle holds the sources in order, under NOVA's own identity and storage, with no update address", async () => {
+test("the bundle holds the sources in order, under NOVA's own identity and storage, updating only from NOVA's address", async () => {
   const { buildNovaUserscript, meta, source: file, STORAGE_PREFIX } = await import("../../scripts/nova/build.mjs");
   const source = buildNovaUserscript();
   let at = 0;
@@ -84,7 +84,10 @@ test("the bundle holds the sources in order, under NOVA's own identity and stora
   // A change of either makes a script manager install a second script with empty settings.
   assert.match(source, /^\/\/ @name\s+BTR NOVA Experimental$/m);
   assert.match(source, /^\/\/ @namespace\s+https:\/\/btr-nova\.invalid\/experimental$/m);
-  assert.doesNotMatch(source, /^\/\/ @(?:require|resource|connect|icon|updateURL|downloadURL)\b/m);
+  assert.doesNotMatch(source, /^\/\/ @(?:require|resource|connect|icon)\b/m);
+  const root = "https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-latest";
+  assert.deepEqual(source.match(/^\/\/ @(?:updateURL|downloadURL)\s+.*$/gm),
+    ["// @updateURL    " + root + ".meta.js", "// @downloadURL  " + root + ".user.js"]);
   assert.equal(STORAGE_PREFIX, "BTR_NOVA_Experimental.");
   assert.doesNotMatch(source, /BTR_Userscript\./, "the plain BTR script's storage is not ours to read");
   assert.doesNotMatch(source, /__BTR_NOVA_TRANSPORT_BRIDGE__/, "the transport bridge is never put on the page's global object");
@@ -579,3 +582,14 @@ test("only commands with a valid MAC under this page load's key count, and a rep
   assert.equal(sent.length, before, "only the first ready counts");
 });
 
+test("manager metadata contains just the current script header and matches both bundles", async () => {
+  const { buildNovaUserscript, NOVA_VERSION, root } = await import("../../scripts/nova/build.mjs");
+  const { readFileSync } = require("node:fs");
+  const dist = name => readFileSync(require("node:path").join(root, "dist", name), "utf8").replace(/\r\n/g, "\n");
+  const live = dist("BTR-NOVA-latest.user.js");
+  const header = dist("BTR-NOVA-latest.meta.js");
+  const expected = buildNovaUserscript();
+  assert.ok(live === expected && live === dist("BTR-NOVA-" + NOVA_VERSION + ".user.js"));
+  assert.equal(header, live.match(/^\/\/ ==UserScript==\n[\s\S]*?\/\/ ==\/UserScript==\n/)[0]);
+  assert.equal(header.match(/^\/\/ @version\s+(.+)$/m)[1], NOVA_VERSION.split("-")[0]);
+});

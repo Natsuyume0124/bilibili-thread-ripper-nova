@@ -15,8 +15,16 @@
 - **Limit:** episodes run in compatibility mode, without deadlines; the scheduling and header changes do not reach them.
 - **On bilibili.com** (Chrome, Tampermonkey 5.5.1, a fresh profile, signed out, 360p, one fast line, 12 loads each): start median 1.25 s in 0.8.2 and 1.09 s in 0.9.0, seek about 0.42 s in both, no errors. That is no measurable difference on this line. Installing over 0.8.2 is offered as an update and kept three changed settings.
 - Not verified: episodes, quality changes and the next video on real pages (they need an account), real live streams, a live proxy, Safari.
-- [Install NOVA 0.9.0](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.9.0-experimental.user.js) · [Roll back to 0.8.2](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.2-experimental.user.js)
-- SHA-256 of the 0.9.0 userscript is `b82c7e34042f0f350dfa25ede4ab4d0854538d2b88dac2a044b44e3c1649c11e`.
+- **Updates:** 0.9.0 keeps 0.8.3's update address, so managers with update checks on move from 0.8.3 to 0.9.0 by themselves.
+- [Install NOVA 0.9.0](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.9.0-experimental.user.js) · [Roll back to 0.8.3](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.3-experimental.user.js) with update checks off
+- SHA-256 of the 0.9.0 userscript is `8d5d86dc50b2e5337672a2b43548c301a274796ac1dadfc042f55726cc43d843`.
+
+## 0.8.3 Experimental — userscript manager updates
+
+- Added fixed NOVA metadata and script URLs for userscript manager updates. Install once over 0.8.2 and enable update checks.
+- The normal build emits a header-only metadata file and an identical copy of the versioned script. Custom output and historical rebuilds leave the update channel alone.
+- [Install NOVA 0.8.3](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.3-experimental.user.js) · [Roll back to 0.8.2](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.2-experimental.user.js)
+- SHA-256 of the 0.8.3 userscript is A328077AAC4CDDCBF801FA4B95F2296A74F882D596F73CB21F749EEC19512EAB.
 
 ## 0.8.2 Experimental — mainland episode startup
 

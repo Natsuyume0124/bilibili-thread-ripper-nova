@@ -29,7 +29,7 @@ Tampermonkey 是管理「使用者腳本」的瀏覽器擴充功能。
 | 版本 | 安裝連結 |
 | --- | --- |
 | 穩定版：原版 BTR（原作者發布，會自動更新） | [點這裡安裝](https://raw.githubusercontent.com/MrTangLuyao/Bilibili-thread-ripper/main/user_scripts/bilibili-thread-ripper.user.js) |
-| 實驗版 NOVA 0.9.0 | [安裝或更新](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.9.0-experimental.user.js) |
+| 實驗版 NOVA 0.9.0 | [安裝或更新](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-latest.user.js) |
 
 1. 點安裝連結，Tampermonkey 會打開一個安裝頁，顯示腳本名稱和它要求的權限。
 2. 按「**安裝**」。如果你之前裝過舊版 NOVA，請確認更新頁顯示「BTR NOVA Experimental」和版本號 0.9.0，再按「更新」。原本的設定會保留。
@@ -111,7 +111,7 @@ Firefox 和 Safari 不支援這個擴充功能。
 
 ## 更新與移除
 
-- **更新**：原版會自動更新。實驗版不會自動更新，請重新點一次[安裝連結](#2-安裝腳本)，Tampermonkey 會顯示「更新」或「重新安裝」。
+- **更新**：原版會自動更新。NOVA 0.8.2 及更早版本須手動安裝一次新版。從 0.8.3 起，請開啟 Tampermonkey 的更新檢查，管理器會讀取 NOVA 的版本資訊與安裝檔。若要停在指定版本，請關閉該腳本的自動更新。
 - **暫停**：在 Tampermonkey 的管理面板把腳本開關關掉，或用面板右上角的開關停用，重新整理 B 站頁面即可，B 站會用回自己的播放器。
 - **移除**：在管理面板刪除腳本。
 
@@ -119,6 +119,8 @@ Firefox 和 Safari 不支援這個擴充功能。
 
 新版有問題時，可以裝回舊版。所有舊版都在 README 的[歷史版本](../README.md#歷史版本回退用)表格裡。
 
+- **先關閉自動更新**。0.8.3 會自動更新回最新版，退回後請在 Tampermonkey 關閉這個腳本的更新檢查。0.8.2 和更早的版本不會自動更新。
+- **退回 NOVA 0.8.3**。它是 0.9.0 的前一版，可[安裝 0.8.3](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.3-experimental.user.js) 並確認「降級」。
 - **退回 NOVA 0.8.2**。若 0.9.0 比較慢或不穩，可[安裝 0.8.2](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.2-experimental.user.js) 並確認「降級」，設定會保留。
 - **退回 NOVA 0.8.1**。若連線較慢且遇到頻繁重試，可[安裝 0.8.1](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.1-experimental.user.js) 並確認「降級」。這一版仍有「每支影片從頭播放」。
 - **退回 NOVA 0.8.0 或 0.7.3**。選擇 [0.8.0](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.0-experimental.user.js) 或 [0.7.3](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.7.3-experimental.user.js)，在 Tampermonkey 確認「降級」。舊版沒有「每支影片從頭播放」。要回到 0.9.0，請按[安裝連結](#2-安裝腳本)重新更新。

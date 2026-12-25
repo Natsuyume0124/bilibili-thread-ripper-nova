@@ -19,7 +19,10 @@ function checkFile(meta) {
   const values = name => [...header.matchAll(new RegExp(`^// @${name}\\s+(.+)$`, "gm"))].map(match => match[1].trim());
   assert.deepEqual(values("name"), ["BTR NOVA Experimental"]);
   assert.deepEqual(values("version"), [novaVersion.replace("-experimental", "")]);
-  for (const name of ["updateURL", "downloadURL", "icon"]) assert.deepEqual(values(name), [], `${name} would fetch from upstream`);
+  assert.deepEqual(values("icon"), [], "icon would fetch from upstream");
+  const channel = "https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-latest";
+  assert.deepEqual(values("updateURL"), [`${channel}.meta.js`], "updates come only from NOVA");
+  assert.deepEqual(values("downloadURL"), [`${channel}.user.js`], "updates come only from NOVA");
   // Every bilibili.com page: the settings panel opens everywhere, the video and live
   // modules keep to their own hostnames in the page code.
   assert.deepEqual(values("match"), ["https://*.bilibili.com/*"]);

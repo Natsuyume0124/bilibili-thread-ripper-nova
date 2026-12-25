@@ -1,6 +1,7 @@
 // Builds the one product of this repository: the NOVA userscript.
 //
 //   node scripts/nova/build.mjs                   writes dist/BTR-NOVA-<version>.user.js
+//                                                 and the update channel, dist/BTR-NOVA-latest.*
 //   node scripts/nova/build.mjs --output <file>   writes it somewhere else
 //
 // The file is the header of user_scripts/adapter/meta.json, then its pageFiles in that order
@@ -16,6 +17,9 @@ export const NOVA_VERSION = "0.9.0-experimental";
 // The release of MrTangLuyao/Bilibili-thread-ripper these sources were taken from.
 export const UPSTREAM_TAG = "2026.12.9.1";
 export const PUBLIC_REPOSITORY = "https://github.com/Natsuyume0124/bilibili-thread-ripper-nova";
+// Where installed copies look for updates: the default build writes both files.
+export const UPDATE_ROOT = "https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-latest";
+const UPDATE_FIELDS = [`// @updateURL    ${UPDATE_ROOT}.meta.js`, `// @downloadURL  ${UPDATE_ROOT}.user.js`];
 export const DEFAULT_OUTPUT = `dist/BTR-NOVA-${NOVA_VERSION}.user.js`;
 export const meta = JSON.parse(readFileSync(resolve(root, "user_scripts/adapter/meta.json"), "utf8"));
 
@@ -52,7 +56,7 @@ export function buildNovaUserscript() {
   const header = meta.header.map(([key, value]) => `// ${`@${key}`.padEnd(13)} ${value
     .replace("{version}", NOVA_VERSION.replace(/-experimental$/, "")).replace("{repository}", PUBLIC_REPOSITORY)}`);
   const bundle = [
-    "// ==UserScript==", ...header, "// ==/UserScript==", "",
+    "// ==UserScript==", ...header, ...UPDATE_FIELDS, "// ==/UserScript==", "",
     "// 這個檔案由 scripts/nova/build.mjs 產生，請不要直接修改。",
     "(function () {", '"use strict";', "",
     "function pageCode() {", '"use strict";',
@@ -67,8 +71,9 @@ export function buildNovaUserscript() {
   ].join("\n") + "\n" + meta.pageFiles.map(section).join("") + "}\n" + meta.managerFiles.map(section).join("") + "})();\n";
 
   // An upstream address here would replace NOVA with upstream's own script at the next update.
-  if (/^\/\/ @(?:require|resource|connect|icon|updateURL|downloadURL)\b/m.test(bundle)) {
-    throw new Error("NOVA must not load remote code or configure remote update/connect endpoints");
+  const updates = bundle.match(/^\/\/\s*@(?:updateURL|downloadURL)\b.*$/gim) || [];
+  if (/^\/\/\s*@(?:require|resource|connect|icon)\b/im.test(bundle) || updates.join("\n") !== UPDATE_FIELDS.join("\n")) {
+    throw new Error("NOVA must not load remote code, and may only update from its own address");
   }
   if (bundle.includes("BTR_Userscript.")) throw new Error("the bundle still names the plain BTR script's storage");
   const left = bundle.match(/__(?:NOVA|BTR)_(?:VERSION|CHANNEL|REPOSITORY|STORAGE_PREFIX|NOVA_COMMAND_MAC_SOURCE)__/);
@@ -79,7 +84,14 @@ export function buildNovaUserscript() {
 export function writeNovaUserscript(output = DEFAULT_OUTPUT) {
   const destination = resolve(root, output);
   mkdirSync(dirname(destination), { recursive: true });
-  writeFileSync(destination, buildNovaUserscript(), "utf8");
+  const bundle = buildNovaUserscript();
+  writeFileSync(destination, bundle, "utf8");
+  // Only the release build moves the update channel: the script and a copy of its header.
+  if (output === DEFAULT_OUTPUT) {
+    const end = "// ==/UserScript==\n";
+    writeFileSync(resolve(root, "dist/BTR-NOVA-latest.meta.js"), bundle.slice(0, bundle.indexOf(end) + end.length), "utf8");
+    writeFileSync(resolve(root, "dist/BTR-NOVA-latest.user.js"), bundle, "utf8");
+  }
   return destination;
 }
 

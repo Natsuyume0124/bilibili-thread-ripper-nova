@@ -17,6 +17,8 @@
 // @grant        GM_addValueChangeListener
 // @sandbox      JavaScript
 // @inject-into  content
+// @updateURL    https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-latest.meta.js
+// @downloadURL  https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-latest.user.js
 // ==/UserScript==
 
 // 這個檔案由 scripts/nova/build.mjs 產生，請不要直接修改。
