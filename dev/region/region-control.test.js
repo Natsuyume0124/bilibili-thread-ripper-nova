@@ -93,13 +93,51 @@ test("the first playback through an active route reports it healthy, once", asyn
   const win = fakeWindow();
   const state = companion(win);
   const region = createRegionControl({ root: win, timeoutMs: 500, reload: () => {} });
-  await region.choose("mainland");
+  state.mode = "mainland";
+  await region.refresh();
   const ready = { channel: "__BILI_RANGE_ACCELERATOR_V1__", type: "stats", payload: { playerState: "ready" } };
   win.deliverFrom(win, ORIGIN, ready);
   win.deliverFrom(win, ORIGIN, ready);
   await settle(20);
   assert.deepEqual(state.healthReports, ["healthy"]);
   assert.match(region.describe(), /路由：正常/);
+});
+
+test("episode ready signals alone cannot mark a stalled player healthy", async () => {
+  const win = fakeWindow();
+  win.location.pathname = "/bangumi/play/ep42";
+  const state = companion(win);
+  state.mode = "mainland";
+  const region = createRegionControl({ root: win, timeoutMs: 500 });
+  await region.refresh();
+  win.deliverFrom(win, ORIGIN, { channel: "__BILI_RANGE_ACCELERATOR_V1__", type: "stats", payload: { playerState: "ready" } });
+  assert.deepEqual(state.healthReports, []);
+  await region.report("degraded");
+  await region.report("healthy");
+  assert.deepEqual(state.healthReports, ["degraded", "healthy"]);
+});
+
+test("a stale pre-switch response cannot overwrite the confirmed route or double reload", async () => {
+  const win = fakeWindow();
+  let count = 0;
+  const region = createRegionControl({ root: win, timeoutMs: 500, reload: () => count++ });
+  const reply = (i, mode) => win.deliverFrom(win, ORIGIN, {
+    channel: CHANNEL, direction: "companion-to-page", requestId: win.sent[i].data.requestId,
+    status: { regionMode: mode, health: "unverified", availability: true, controlOwnership: "owned" }
+  });
+  const old = region.refresh();
+  const change = region.choose("mainland");
+  reply(1, "mainland");
+  await settle();
+  assert.equal(win.sent[2].data.operation, "get");
+  reply(2, "mainland");
+  assert.equal(await change, true);
+  reply(0, "hkmt");
+  await old;
+  assert.equal(region.mode(), "mainland");
+  assert.equal(await region.choose("hkmt"), false);
+  await settle(450);
+  assert.equal(count, 1);
 });
 
 test("answers from another window or origin, or for unknown requests, are ignored", async () => {

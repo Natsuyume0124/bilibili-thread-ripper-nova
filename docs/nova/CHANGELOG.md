@@ -1,5 +1,14 @@
 # NOVA experimental checkpoints
 
+## 0.8.1 Experimental — playback start and mainland episode recovery
+
+- Added an opt-in start-from-zero setting to the managed BTR preferences. Apply it at first handoff and during initial native history seeks. Preserve same-route retakes, user seeks, pause and quality changes.
+- Verify the Companion reply after switching regions. Ignore stale replies. Wait for late mainland episode cores and abort a pending initial manifest after 9 seconds so the regular backoff can retry. Confirm episode playback from advancing media time. After 15 seconds without startup progress, check the route again before one reload, limited to once per tab per two minutes.
+- Kept the stock player sources sealed and the Companion unchanged. The floating-button regression now checks positions on consecutive frames within a time limit, with the original thresholds.
+- Validation passed for 120 NOVA and Region tests, the Companion PAC tests, all 15 offline upstream test groups and the Chrome bundle tests. Browser coverage includes a delayed playback core, a hanging manifest, a missing player with a single reload, and an initial history seek to 00:43. These tests use local fixtures and a simulated Companion. No live proxy or subscriber session was used.
+- [Install NOVA 0.8.1](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.1-experimental.user.js) · [Roll back to 0.8.0](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.0-experimental.user.js)
+- SHA-256 of the 0.8.1 userscript is `72d3a4db045fd26c4bfbfaf6cdbb70c2a71215acc8fac0d792191cfd1310509d`.
+
 ## 0.8.0 Experimental — NOVA and Region unlock on upstream BTR 2026.12.9.1
 
 - **New base.** Built on upstream MrTangLuyao/Bilibili-thread-ripper 2026.12.9.1 (commit 4509919, smooth quality switch) instead of our 2026.10.8.0 fork. Everything upstream changed since 0.9.4.3 comes along: the reworked settings panel, the smooth quality switch, its own retake limits and fixes.

@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildUserscript, meta } from "../build.mjs";
 
-export const NOVA_VERSION = "0.8.0-experimental";
+export const NOVA_VERSION = "0.8.1-experimental";
 // NOVA is built on top of an unchanged upstream release: MrTangLuyao/Bilibili-thread-ripper at
 // this tag. src/nova/baseline-source-seals.json holds the hash of every upstream file the build
 // reads, so a file changed by accident is caught. Only the downloader may differ: it carries
@@ -16,6 +16,7 @@ const SEALS_PATH = resolve(root, "src/nova/baseline-source-seals.json");
 const AUTHORIZED_UPSTREAM_CHANGES = new Set(["src/idm-downloader.js"]);
 export const PUBLIC_REPOSITORY = "https://github.com/Natsuyume0124/bilibili-thread-ripper-nova";
 const ADDON_FILES = [
+  "src/nova/playback-start.js",
   "src/nova/feature-flags.js",
   "src/nova/telemetry.js",
   "src/nova/route-intelligence.js",
@@ -310,6 +311,12 @@ function rebrandHeader(bundle, version) {
 // every second while the panel is open.
 const PANEL_ROW_ANCHOR = '\n      </div>\n\n      <details id="advanced" class="advanced">';
 const PANEL_ROW = `
+        <div class="block" data-needs-enabled>
+          <h2 class="block-title">播放起點</h2>
+          <section class="list" aria-label="播放起點">
+            \${switchRow("每支影片從頭播放", "nova-start-zero", "從下一支影片或下一集起，忽略上次觀看進度。手動拖曳和切換畫質不受影響。")}
+          </section>
+        </div>
         <div class="block" id="nova-takeover-block" data-needs-enabled>
           <h2 class="block-title">NOVA（實驗）</h2>
           <section class="list" aria-label="NOVA（實驗）">
@@ -367,12 +374,15 @@ const PANEL_WIRING = `    // NOVA: show the takeover switch's state; the manager
         const showRegion = () => {
           regionBlock.style.display = region.connected() ? "" : "none";
           const mode = region.mode();
-          for (const radio of regionRadios) radio.checked = radio.value === mode;
+          for (const radio of regionRadios) {
+            radio.checked = radio.value === mode;
+            radio.disabled = region.busy();
+          }
           regionStatus.textContent = region.describe();
         };
         showRegion();
         const stopRegion = region.onChange(showRegion);
-        if (!region.connected()) region.refresh();
+        region.refresh();
         for (const radio of regionRadios) {
           radio.addEventListener("change", () => { if (radio.checked) region.choose(radio.value); });
         }
@@ -382,6 +392,51 @@ const PANEL_WIRING = `    // NOVA: show the takeover switch's state; the manager
       }
     }
 `;
+
+// Apply each edit only to its exact upstream anchor, after checking the source seals.
+function addPlaybackStart(bundle) {
+  const append = (anchor, text) => {
+    bundle = replaceExactly(bundle, anchor, anchor + text, "NOVA playback: " + anchor);
+  };
+  append("const DEFAULTS = { enabled: true, liveEnabled: false, episodeEnabled: true,", " startFromZero: false,");
+  append("episodeEnabled: input?.episodeEnabled !== false,", "\n      startFromZero: input?.startFromZero === true,");
+  append("episodeEnabled: source.episodeEnabled !== false,", "\n      startFromZero: source.startFromZero === true,");
+  append('const SWITCHES = [', '["nova-start-zero", "startFromZero", false], ');
+  const entry = '  async function startPlayer() {';
+  bundle = replaceExactly(bundle, entry, `  const novaStart = createNovaPlaybackStart({
+    root, region: __btrRegionControl, settings: () => settingsLoaded ? settings : null,
+    identity: () => {
+      const route = routeIdentity();
+      if (route) return route;
+      const id = urlPathId();
+      return /^ss\\d+$/i.test(id) ? { key: id, epId: true } : null;
+    },
+    container: findContainer,
+    restricted: () => {
+      const info = normalizePlayinfo(root.__playinfo__);
+      return !!unsupportedEpisode(info) && (!info.episode || info.episode === routeIdentity()?.epId);
+    }
+  });
+
+` + entry, "NOVA playback bootstrap");
+  append("settingsLoaded = true;\n      notices?.configure(settings);", "\n      novaStart.tick();");
+  append("setInterval(() => {\n    const identity = routeIdentity();", "\n    novaStart.tick();");
+  append('const retakeTime = takeRetakePosition(route, container.querySelector("video"));',
+    "\n    const startFromZero = novaStart.firstHandoff(route);");
+  // An unanswered playurl request otherwise holds startingRoute forever. Use
+  // the existing error backoff and route-lifecycle cleanup for the retry.
+  append("routeRequestController = controller;",
+    '\n      const novaManifestTimer = identity.epId && __btrRegionControl?.active("mainland")\n        ? setTimeout(() => controller.abort(new DOMException("番劇播放清單逾時", "TimeoutError")), 9000) : null;');
+  append("} finally {\n        if (startingRoute === route) startingRoute = \"\";",
+    "\n        clearTimeout(novaManifestTimer);");
+  bundle = replaceExactly(bundle, "initialTime: isPodSwitch ? 0 : retakeTime,",
+    "initialTime: isPodSwitch || startFromZero ? 0 : retakeTime,", "NOVA initial playback position");
+  // An episode has no full-mode fallback. If its native core is late, the normal
+  // one-second tick can pick it up without permanently marking the route failed.
+  append("if (identity.epId && !rangeTransport?.supports(container)) {",
+    '\n      if (__btrRegionControl?.active("mainland")) {\n        if (player) stopPlayer(true);\n        stats.playerState = "waiting";\n        schedulePublish();\n        return;\n      }');
+  return bundle;
+}
 
 function addPanelSwitch(bundle) {
   bundle = replaceExactly(bundle, PANEL_ROW_ANCHOR, PANEL_ROW + PANEL_ROW_ANCHOR, "NOVA panel switch block");
@@ -439,7 +494,7 @@ var __btrRegionControl = null;
 `;
   const observerInsertion = `\n/* NOVA transport observer and takeover advisor, fed by the downloader's attempt records */\n${addon}\n${observerInstall}\n${buildPageRealmBridgeBootstrap()}\n/* src/region/region-control.js */\n${regionSource}\n${regionInstall}\n/* src/native-mse-player.js */`;
   bundle = replaceExactly(bundle, "\n/* src/native-mse-player.js */", observerInsertion, "NOVA pre-player observer bootstrap");
-  bundle = addPanelSwitch(bundle);
+  bundle = addPlaybackStart(addPanelSwitch(bundle));
   bundle = replaceExactly(bundle, "\n/* user_scripts/adapter/loader.js */",
     `${buildCommandKeyDeclaration()}\n/* user_scripts/adapter/loader.js */`, "NOVA command key declaration");
   bundle = replaceExactly(bundle, "const source = `(${pageCode})();`;",

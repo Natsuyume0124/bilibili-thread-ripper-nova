@@ -76,7 +76,7 @@ test("bundle verifies the upstream seal and installs the shadow observer before 
   const downloader = source.indexOf("/* src/idm-downloader.js */");
   assert.ok(downloader >= 0 && observer > downloader, "the observer registers after the downloader factory exists");
   const player = source.indexOf("/* src/native-mse-player.js */");
-  assert.equal(NOVA_VERSION, "0.8.0-experimental");
+  assert.equal(NOVA_VERSION, "0.8.1-experimental");
   assert.ok(observer >= 0 && player > observer, "factory hook installation precedes frozen native player imports");
   assert.doesNotMatch(source, /__BTR_NOVA_TRANSPORT_BRIDGE__/, "the transport bridge is never put on the page's global object");
   const pageCodeEnd = source.indexOf("/* NOVA per-load command key");

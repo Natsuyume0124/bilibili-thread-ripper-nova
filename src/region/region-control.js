@@ -25,7 +25,27 @@ function createRegionControl(options = {}) {
   let status = null;
   let choosing = "";
   let note = "";
-  let reportedHealthy = false;
+  let generation = 0;
+  let refreshId = 0;
+  let reported = "";
+  let reloading = false;
+
+  function active(mode) {
+    return !choosing && !reloading && status?.availability && status.controlOwnership === "owned"
+      && status.regionMode === mode && mode !== "off";
+  }
+
+  async function report(health) {
+    const mode = status?.regionMode;
+    if (!active(mode) || reported === health || !["healthy", "degraded"].includes(health)) return;
+    const token = generation;
+    reported = health;
+    const answer = await request("health", mode, health);
+    if (token !== generation || reported !== health || !active(mode)) return;
+    if (!answer || answer.regionMode !== mode) { reported = ""; return; }
+    status = answer;
+    notify();
+  }
 
   function normalize(input) {
     return Object.freeze({
@@ -72,38 +92,51 @@ function createRegionControl(options = {}) {
       answer(normalize(data.status));
       return;
     }
-    // The first time BTR plays through an active region route, the route is known to work.
+    // For episodes, only advancing media time confirms playback. A native core
+    // can report ready before it has shown the first frame.
     if (data?.channel === STATS_CHANNEL && data.type === "stats" && data.payload?.playerState === "ready"
-      && !reportedHealthy && status?.availability && status.regionMode !== "off") {
-      reportedHealthy = true;
-      request("health", status.regionMode, "healthy").then((answer) => {
-        if (answer) { status = answer; notify(); }
-      });
+      && !/\/bangumi\/play\//i.test(root.location.pathname)) {
+      report("healthy");
     }
   });
 
   async function refresh() {
+    if (choosing || reloading) return null;
+    const id = ++refreshId;
     const answer = await request("get");
-    if (answer) status = answer;
+    if (id !== refreshId) return null;
+    if (answer) {
+      if (answer.regionMode !== status?.regionMode) { generation++; reported = ""; note = ""; }
+      status = answer;
+    }
     notify();
     return answer;
   }
 
   async function choose(mode) {
-    if (!MODES.includes(mode) || choosing) return false;
+    if (!MODES.includes(mode) || choosing || reloading) return false;
+    generation++;
+    refreshId++;
+    reported = "";
     const before = status?.regionMode || "off";
     choosing = mode;
     note = "";
     notify();
-    const answer = await request("set", mode);
+    let answer = await request("set", mode);
+    // Read back the effective PAC before reloading. A mode change may have
+    // completed even if the worker's response was lost.
+    if (!answer || (mode !== before && answer.regionMode === mode && answer.availability)) {
+      answer = await request("get");
+    }
     choosing = "";
     if (!answer) {
-      note = "Companion 沒有回應，地區沒有改變。";
+      note = "Companion 沒有回應，無法確認目前地區。";
       notify();
       return false;
     }
     status = answer;
-    const applied = answer.regionMode === mode && (mode === "off" || answer.availability);
+    const applied = answer.regionMode === mode && answer.availability
+      && answer.controlOwnership === (mode === "off" ? "released" : "owned");
     if (!applied) {
       note = answer.controlOwnership === "conflict"
         ? "另一個擴充功能或管理政策控制著瀏覽器的代理設定，無法切換。"
@@ -112,9 +145,10 @@ function createRegionControl(options = {}) {
       return false;
     }
     if (mode !== before) {
+      reloading = true;
       note = "已切換，正在重新整理頁面…";
       notify();
-      setTimeout(reload, 400);
+      setTimeout(() => { reload(); reloading = false; note = ""; notify(); }, 400);
     } else notify();
     return true;
   }
@@ -142,6 +176,10 @@ function createRegionControl(options = {}) {
     names: Object.freeze({ ...NAMES }),
     refresh,
     choose,
+    active,
+    report,
+    busy: () => !!choosing || reloading,
+    explain(message) { if (!choosing && !reloading && note !== message) { note = message; notify(); } },
     describe,
     // null until the Companion has answered once: the panel shows nothing without it.
     connected: () => status !== null,

@@ -152,23 +152,31 @@
   };
   // Well away from both edges: it stays exactly there.
   const middle = Math.round(root.innerWidth / 2);
+  // The browser can start the 180 ms transition several frames after pointerup.
+  // Allow rendering latency, but require the intended position on consecutive frames.
+  async function reachesPosition(matches) {
+    const deadline = performance.now() + 1500;
+    let previous = false;
+    do {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const current = matches(button().getBoundingClientRect());
+      if (current && previous) return true;
+      previous = current;
+    } while (performance.now() < deadline);
+    return false;
+  }
   drag(middle, 240);
-  await wait(200);
-  const afterFreeDrag = button().getBoundingClientRect();
-  const stayedWhereDropped = Math.abs(afterFreeDrag.left - middle) < 8 && Math.abs(afterFreeDrag.top - 240) < 24;
+  const stayedWhereDropped = await reachesPosition(box => Math.abs(box.left - middle) < 8 && Math.abs(box.top - 240) < 24);
   const panelStayedClosed = !panel();
   const savedFreeSpot = Math.abs(Number(globalThis.__btrTestStorage.syncState.floatingButtonLeft) - middle / root.innerWidth) < 0.04
     && Math.abs(Number(globalThis.__btrTestStorage.syncState.floatingButtonTop) - 240 / root.innerHeight) < 0.06;
   // Close to the left edge: it snaps flush to it.
   drag(40, 260);
-  await wait(200);
-  const afterDrag = button().getBoundingClientRect();
-  const snappedLeft = afterDrag.left <= 16 && Math.abs(afterDrag.top - 260) < 24;
+  const snappedLeft = await reachesPosition(box => box.left <= 16 && Math.abs(box.top - 260) < 24);
   const savedLeftEdge = Number(globalThis.__btrTestStorage.syncState.floatingButtonLeft) === 0;
   // Close to the right edge: flush to that one.
   drag(root.innerWidth - 70, 300);
-  await wait(200);
-  const snappedRight = button().getBoundingClientRect().right >= root.innerWidth - 20;
+  const snappedRight = await reachesPosition(box => box.right >= root.innerWidth - 20);
   const savedRightEdge = Number(globalThis.__btrTestStorage.syncState.floatingButtonLeft) === 1;
 
   const result = {

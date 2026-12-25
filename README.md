@@ -1,30 +1,37 @@
 # Bilibili Thread Ripper · NOVA
 
-B 站影片的多執行緒下載與播放加速腳本。它接手 bilibili.com 的影片播放，把影片切成小段並同時下載，讓起播更快、拖動更順、高畫質比較不卡。
+**NOVA 0.8.1 Experimental** · 網頁版 · 基於 BTR 2026.12.9.1
 
-本專案是 [MrTangLuyao/Bilibili-thread-ripper](https://github.com/MrTangLuyao/Bilibili-thread-ripper)（MIT）的獨立分支，不是原作者的官方版本，也和嗶哩嗶哩沒有任何關係。
+**[安裝或更新 NOVA 0.8.1](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.1-experimental.user.js)** · [使用教學](docs/TUTORIAL.zh-TW.md) · [版本紀錄](docs/nova/CHANGELOG.md) · [回退到舊版](docs/TUTORIAL.zh-TW.md#回退到舊版)
 
-目前版本 **NOVA 0.8.0**，建立在原版 BTR **2026.12.9.1** 之上。
+NOVA 把 B 站影片切成小段，從多個 CDN 節點同時下載。你可以自訂播放起點、調整備用節點的嘗試順序，也可以選用 Region Companion。這是 [MrTangLuyao/Bilibili-thread-ripper](https://github.com/MrTangLuyao/Bilibili-thread-ripper) 的獨立分支，沿用 MIT 授權。
+
+## 0.8.1 更新重點
+
+- **每支影片從頭播放**。在面板首頁的「播放起點」開啟後，下一支影片、下一個分 P 或下一集會從 00:00 開始。預設關閉，不會刪除觀看紀錄。
+- **大陸番劇起播重試**。原生播放器慢一步載入時，腳本會繼續等待。播放清單請求超過 9 秒會取消並重試。前景分頁若 15 秒仍未起播，腳本會再確認 Companion 狀態，符合條件才重新整理，同一分頁兩分鐘內最多一次。
+
+> 番劇重試已通過 Chrome 模擬測試，尚未驗證實際代理連線。使用前請先閱讀 [Companion 的連線範圍與限制](docs/TUTORIAL.zh-TW.md#開啟前請先了解)。
 
 ![示範](docs/demo.gif)
 
-## 有哪些東西
+## 選擇版本
 
-| 東西 | 是什麼 | 適合誰 |
+| 版本 | 功能 | 適合誰 |
 | --- | --- | --- |
-| [原版 BTR](https://github.com/MrTangLuyao/Bilibili-thread-ripper) | **穩定版**：原作者發布的線程撕裂者，會自動更新 | 一般使用 |
-| [`dist/BTR-NOVA-0.8.0-experimental.user.js`](dist/BTR-NOVA-0.8.0-experimental.user.js) | **實驗版** NOVA 0.8.0：原版 2026.12.9.1，加上「NOVA 接管」開關、地區解鎖面板和本機遙測 | 想試新功能、願意回報問題 |
-| [`region-companion/`](region-companion/) | **Region Companion** 瀏覽器擴充功能（選用）：港澳台／大陸番劇的地區解鎖，只搭配實驗版使用 | 需要看地區限定番劇的人 |
+| [NOVA 0.8.1 實驗版](dist/BTR-NOVA-0.8.1-experimental.user.js) | 播放起點、NOVA 接管、地區面板與本機遙測，手動更新 | 想試新功能的使用者 |
+| [原版 BTR](https://github.com/MrTangLuyao/Bilibili-thread-ripper) | 原作者發布的穩定版，支援自動更新 | 希望維持原版功能的使用者 |
+| [Region Companion](region-companion/) | 搭配 NOVA 使用的選用擴充功能，透過第三方代理切換港澳台／大陸路由 | 需要切換地區的 Chrome 或 Edge 使用者 |
 
 原版和實驗版**擇一安裝**就好，不要同時啟用。
 
 ### 歷史版本（回退用）
 
-新版有問題時，可以裝回舊版。舊版會一直留在 `dist/`：
+新版有問題時，可以從 `dist/` 安裝舊版。
 
 | 版本 | 安裝連結 | 說明 |
 | --- | --- | --- |
-| NOVA 0.8.0（目前） | [安裝](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.0-experimental.user.js) | 原版 2026.12.9.1 + NOVA + 地區解鎖面板 |
+| NOVA 0.8.0 | [安裝](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.0-experimental.user.js) | 沿用 BTR 2026.12.9.1，含 NOVA 接管與地區面板 |
 | NOVA 0.7.3 | [安裝](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.7.3-experimental.user.js) | 舊的 2026.10.8.0-fork 底層 + NOVA |
 | 2026.10.8.0-fork 穩定版 | [安裝](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/bilibili-thread-ripper-stability-region-2026.10.8.0-fork.user.js) | 舊的穩定版，沒有 NOVA |
 
@@ -33,18 +40,16 @@ B 站影片的多執行緒下載與播放加速腳本。它接手 bilibili.com �
 ## 快速開始
 
 1. 在瀏覽器裝好 [Tampermonkey](https://www.tampermonkey.net/)（Chrome、Edge、Firefox 都可以）。
-2. 點下面其中一個連結，Tampermonkey 會跳出安裝頁，按「安裝」：
-   - 穩定版（原版）：<https://raw.githubusercontent.com/MrTangLuyao/Bilibili-thread-ripper/main/user_scripts/bilibili-thread-ripper.user.js>
-   - 實驗版：<https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.0-experimental.user.js>
+2. 選擇 [NOVA 0.8.1 實驗版](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-0.8.1-experimental.user.js) 或 [原版穩定版](https://raw.githubusercontent.com/MrTangLuyao/Bilibili-thread-ripper/main/user_scripts/bilibili-thread-ripper.user.js)，在 Tampermonkey 按「安裝」或「更新」。
 3. 打開任何一支 B 站影片。畫面角落出現粉紅色圓鈕，就代表成功了，點它可以打開設定面板。
 
 Chrome／Edge 較新的版本需要另外開啟「允許使用者指令碼」，否則腳本不會執行。完整步驟、設定說明、地區解鎖和常見問題，請看 **[使用教學](docs/TUTORIAL.zh-TW.md)**。
 
-## 0.8.0 和原版差在哪
+## NOVA 和原版的差異
 
-- 只改了原版的一個檔案：`src/idm-downloader.js`，讓 NOVA 能觀察每次下載，並在換備用節點時提出順序建議。其他原版檔案的內容都記錄了雜湊值，建置時有任何不同就會拒絕建置。
-- 設定面板第一頁多了「NOVA（實驗）」區塊和「地區解鎖」區塊（後者只在載入 Companion 時出現）。
-- 實驗版不會自動更新，也不從網路載入任何東西；更新請重新點一次安裝連結。
+- 「NOVA 接管」預設關閉。開啟後保留原版的首選節點，在有足夠的下載紀錄時調整備用節點順序。
+- 上游原始碼只直接修改了 `src/idm-downloader.js`。建置時會核對其他上游核心檔案的雜湊值，並加入 NOVA 模組、設定面板和起播處理邏輯。
+- 實驗版不會自動更新。更新時請重新點選頁首的安裝連結。
 - 詳細內容見 [docs/nova/CHANGELOG.md](docs/nova/CHANGELOG.md)。
 
 ## 隱私
@@ -60,14 +65,17 @@ Chrome／Edge 較新的版本需要另外開啟「允許使用者指令碼」，
 
 ```powershell
 # 建置實驗版（兩次建置結果應該完全相同）
-node scripts/nova/build.mjs --output dist/BTR-NOVA-0.8.0-experimental.user.js
+node scripts/nova/build.mjs
 
 # NOVA 和地區解鎖的單元測試（不需要瀏覽器）
 node --test dev/nova/*.test.js dev/region/*.test.js
 node dev/region-companion-test.js
 
-# 原版的完整測試，包含真實瀏覽器（需要 Playwright；用本機 Chrome 時設定 BTR_CHROME_PATH）
+# 瀏覽器測試需要 Playwright，使用本機 Chrome 時設定 BTR_CHROME_PATH
+# npm test 只在設定 BTR_TEST_BVID 和 BTR_TEST_CID 後執行真實影片測試
 npm test
+# 使用模擬播放器與 Companion 測試 NOVA 成品
+node dev/nova-browser-test.js
 ```
 
 NOVA 的架構與介面約定在 [docs/nova/NOVA-ARCHITECTURE-AND-CONTRACTS.md](docs/nova/NOVA-ARCHITECTURE-AND-CONTRACTS.md)。原版的版本紀錄在 [CHANGELOG.md](CHANGELOG.md)，NOVA 的在 [docs/nova/CHANGELOG.md](docs/nova/CHANGELOG.md)。
