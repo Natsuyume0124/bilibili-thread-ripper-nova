@@ -83,6 +83,17 @@ beta.5 只更新瀏覽器擴充程式。
 
 下面列出 NOVA 分支的變更。未封裝擴充程式需手動更新，油猴版由腳本管理器更新，Android 的「接收測試版更新」不會影響瀏覽器。需要回退時，請先關閉該腳本的自動更新，再安裝指定版本。
 
+### 0.8.5-beta.2 · NOVA 預設引擎與穩定版切換
+
+**[下載 0.8.5-beta.2 擴充程式測試版](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/extension-0.8.5-beta.2/BTR-NOVA-Extension-0.8.5-beta.2.zip)** · [原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/extension-0.8.5-beta.2/BTR-NOVA-Extension-0.8.5-beta.2-source.zip) · [測試版說明](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/extension-0.8.5-beta.2)
+
+預設使用 NOVA。遇到黑畫面、卡頓或拖曳問題，可在工具列或頁內 BTR 設定開啟「使用穩定版引擎」，重新整理影片頁後生效。關閉即可切回 NOVA。
+
+- 以本機 beta.1 的首幀優先、節點記憶、分頁協調與繁中介面為基礎，整合第二輪引擎測試的高畫質起播、節點救援與動態分塊。
+- 改善 AV1 檔頭與索引間隔的相容性、番劇提早接手與續播取消。下一集開頭預取需另行開啟。
+- 可選擇是否接收 GitHub 測試版提醒。未封裝擴充程式仍須手動下載與重新載入。
+- 尚待更多 4K 拖曳、長片與弱網實測。這次不更新 Android 或油猴版。
+
 ### 0.8.4 · 獨立瀏覽器擴充程式
 
 **正式版 · Edge／Chrome**　[下載 ZIP](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/BTR-NOVA-Extension-0.8.4.zip) · [安裝教學](../../extension/) · [完整原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/BTR-NOVA-Extension-0.8.4-source.zip)

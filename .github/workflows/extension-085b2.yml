@@ -1,0 +1,55 @@
+name: Publish extension 0.8.5-beta.2
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/extension-085b2.yml
+      - dist/BTR-NOVA-Extension-0.8.5-beta.2.zip
+      - dist/BTR-NOVA-Extension-0.8.5-beta.2-source.zip
+permissions:
+  contents: write
+jobs:
+  prerelease:
+    if: github.repository == 'Natsuyume0124/bilibili-thread-ripper-nova'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Verify browser packages and publish beta only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          web=BTR-NOVA-Extension-0.8.5-beta.2
+          for file in "$web.zip" "$web-source.zip"; do
+            curl -fsSL --retry 5 --retry-all-errors -o "$file" "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/dist/$file"
+          done
+          echo "eb6b180a7beec0793a36b9bc3ead6e63d156d29ac09407b11bdd050902dba539  $web.zip" > SHA256SUMS
+          echo "0a1e93b3c43c3fb9cd9b8819344d8cbf3896512cb5d2ed0bfaed68348520959a  $web-source.zip" >> SHA256SUMS
+          sha256sum --check SHA256SUMS
+          unzip -q "$web.zip" -d package
+          unzip -q "$web-source.zip" -d src
+          (cd src/BTR-NOVA && node extension/build.mjs)
+          diff -qr "src/BTR-NOVA/dist/$web" "package/$web"
+          cat > release.md <<'NOTES'
+          ## NOVA 0.8.5-beta.2 · 桌面擴充程式測試版
+
+          適用於 Edge、Chrome。這次只更新瀏覽器擴充程式，Android 與油猴版維持原版本。
+
+          - **預設使用 NOVA 引擎**。整合高畫質影片提早起播、節點救援、動態分塊、AV1 索引相容性及番劇續播修正。
+          - **遇到播放問題時**，在工具列或頁內 BTR 設定開啟「使用穩定版引擎」，重新整理影片頁。此開關預設關閉，開啟後使用 0.8.4 的播放器與下載核心，仍保留新版設定介面。關閉後重新整理即可切回 NOVA。
+          - 補齊繁中設定、統計與提示。新增分頁協調、預連線和更新提醒。「先下載下一集開頭」另設開關，預設關閉。啟用後會以登入狀態額外查詢播放網址，預取最多約 4 MB。地區代理預設關閉。
+          - 仍在驗證 4K 拖曳、長時間播放與少數網路緩衝錯誤。遇到異常請提供瀏覽器版本、畫質、編碼及切回穩定版後的結果，請勿附上個人登入資訊。
+
+          ### 安裝及更新
+
+          1. 下載 **BTR-NOVA-Extension-0.8.5-beta.2.zip**，解壓縮到固定位置。更新請先備份原資料夾，將新版檔案放進原目錄，避免多套一層。
+          2. 開啟 `edge://extensions` 或 `chrome://extensions`。已安裝者按「重新載入」。初次安裝請開啟開發人員模式，選「載入未封裝項目」並選取含 manifest.json 的資料夾。停用重複的 BTR 腳本及獨立 Companion。
+          3. 重新整理 B 站分頁。beta.1 可在「版本更新 → 更新設定」開啟「包含測試版」，按「立即檢查」。更新提醒不會自動安裝。
+
+          [下載 0.8.4 正式版](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.4) · [回報問題](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/issues)
+          NOTES
+          gh release create extension-0.8.5-beta.2 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --latest=false --title 'BTR NOVA 0.8.5-beta.2 · Edge／Chrome 擴充程式' \
+            --notes-file release.md "$web.zip" "$web-source.zip" SHA256SUMS
+

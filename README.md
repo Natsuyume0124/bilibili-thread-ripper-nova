@@ -14,6 +14,12 @@
   <a href="https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/issues">回報問題</a>
 </p>
 
+## Edge／Chrome 公開測試
+
+**[下載 0.8.5-beta.2 擴充程式測試版](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/extension-0.8.5-beta.2/BTR-NOVA-Extension-0.8.5-beta.2.zip)** · [原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/extension-0.8.5-beta.2/BTR-NOVA-Extension-0.8.5-beta.2-source.zip) · [測試版說明](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/extension-0.8.5-beta.2)
+
+預設使用 NOVA。遇到黑畫面、卡頓或拖曳問題，可在工具列或頁內 BTR 設定開啟「使用穩定版引擎」，重新整理影片頁後生效。關閉即可切回 NOVA。
+
 ## 0.8.4 正式版
 
 | 使用裝置 | 安裝檔 | 更新方式 |
@@ -70,6 +76,7 @@ App 和擴充程式共用 0.8.4 版本號。Android 依建置號碼升級。
 
 | 版本 | 這一版改了什麼 |
 | --- | --- |
+| [0.8.5-beta.2 公開測試](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/extension-0.8.5-beta.2/BTR-NOVA-Extension-0.8.5-beta.2.zip) | 預設 NOVA 高畫質引擎、手動切回穩定版、繁中設定及更新提醒。 |
 | [0.8.4 擴充程式](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.4) | 內建 Companion，提供地區選擇、查無影片重試和番劇搜尋補查。 |
 | 0.8.4-beta.6 · 本機測試 | 只在番劇分頁實際顯示空結果時補查，已有卡片時保留原結果。 |
 | 0.8.4-beta.5 · 本機測試 | 影片不見時暫停回首頁倒數，可用大陸線路重試一次。 |

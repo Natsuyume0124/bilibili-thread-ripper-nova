@@ -2,6 +2,16 @@
 
 **[下載擴充程式 ZIP](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/BTR-NOVA-Extension-0.8.4.zip)** · [原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/BTR-NOVA-Extension-0.8.4-source.zip) · [版本紀錄](../docs/nova/CHANGELOG.md) · [回到首頁](../)
 
+## 0.8.5-beta.2 公開測試
+
+**[下載 0.8.5-beta.2 擴充程式測試版](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/extension-0.8.5-beta.2/BTR-NOVA-Extension-0.8.5-beta.2.zip)** · [原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/extension-0.8.5-beta.2/BTR-NOVA-Extension-0.8.5-beta.2-source.zip) · [測試版說明](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/extension-0.8.5-beta.2)
+
+預設使用 NOVA。遇到黑畫面、卡頓或拖曳問題，可在工具列或頁內 BTR 設定開啟「使用穩定版引擎」，重新整理影片頁後生效。關閉即可切回 NOVA。
+
+beta.1 使用者可開啟「版本更新 → 更新設定 → 包含測試版」，按「立即檢查」。0.8.4 請手動下載。解壓後覆蓋原目錄並在擴充功能管理頁按「重新載入」，再重新整理 B 站。新版預設約每 12 小時檢查一次，不會自行安裝。
+
+「加速與預熱」中的「剩餘 30 秒時先下載下一集開頭」預設關閉。啟用後會以登入狀態多查一次播放網址並預取最多約 4 MB，限 NOVA 引擎與地區代理關閉時使用。
+
 ## 第一次安裝
 
 1. 先將舊版地區代理設為「關閉」，停用油猴裡的 BTR／NOVA、獨立 Region Companion 以及其他 NOVA 擴充。0.8.4 已整合這些功能。
