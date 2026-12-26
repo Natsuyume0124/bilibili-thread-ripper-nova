@@ -1,0 +1,60 @@
+name: Publish Android 0.8.5-beta.2
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/android-085b2.yml
+      - android/PiliPlus-NOVA-0.8.5-beta.2-arm64-v8a.zip
+      - android/PiliPlus-NOVA-0.8.5-beta.2-source.zip
+permissions:
+  contents: write
+jobs:
+  prerelease:
+    if: github.repository == 'Natsuyume0124/bilibili-thread-ripper-nova'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Verify signed Android package and corresponding source
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=PiliPlus-NOVA-0.8.5-beta.2
+          for file in "$app-arm64-v8a.zip" "$app-source.zip"; do
+            curl -fsSL --retry 5 --retry-all-errors -o "$file" "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/android/$file"
+          done
+          echo "d049412706536c80ef6249c60e2fbbfbcfc1f95c1387eabb04e9407a8dfdf8f6  $app-arm64-v8a.zip" | sha256sum --check
+          unzip -p "$app-arm64-v8a.zip" "$app-arm64-v8a.apk" > "$app-arm64-v8a.apk"
+          echo "4f4f9fe247ebdaad282b7afb53a863dde61739d1718f85f835e1cb0955df9f32  $app-arm64-v8a.apk" > SHA256SUMS
+          echo "776e313b07c7450c74919862d35711e388029ff2e153e73a245d5b47bedd4dee  $app-source.zip" >> SHA256SUMS
+          sha256sum --check SHA256SUMS
+          unzip -tq "$app-source.zip"
+          cat > release.md <<'NOTES'
+          ## PiliPlus NOVA 0.8.5-beta.2 · Android ARM64
+
+          建置號碼 **10013**，沿用 0.8.4 的套件名稱與簽章。本次只發布 Android 測試版，正式版仍為 0.8.4。
+
+          ### 從 0.8.4 測試 OTA
+
+          1. 在「設定 → 關於」開啟「接收測試版更新」，點「檢查更新」。
+          2. 確認版本為 **0.8.5-beta.2**，下載後依 Android 提示安裝，保留原 App 與資料。
+          3. 重新開啟 App，在「關於」確認新版。已安裝相同測試版的裝置不會重複收到更新。
+
+          ### 高畫質播放
+
+          - 預設啟用 Rust 新引擎，依緩衝、倍速及節點狀況調整 1080p 以上串流的分塊與備援。原先手動關閉 BTR 或 Rust 的設定會保留。
+          - 預設開啟 Wi-Fi 預取。符合條件時，在最後 30 秒預取下一集或分段的開頭，最多 512 KiB。可在「影音設定」關閉。
+          - 手機省電或系統回報溫度升高時限制連線數。啟用行動網路限制時，行動網路和計量 Wi-Fi 也會限制連線數。
+          - 若播放異常，開啟「播放頁 ⋮ → 使用穩定版引擎」並重新載入，即可使用 0.8.4 的下載流程。這個開關預設關閉，與 OTA 通道分開。
+
+          [下載層效能報告](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/blob/main/docs/nova/PiliPlus-NOVA-0.8.5-beta.2-benchmark.md) 使用電腦模擬網路，手機實際首幀、耗電與溫度仍待驗證。
+          NOTES
+      - name: Publish Android beta OTA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=PiliPlus-NOVA-0.8.5-beta.2
+          gh release create android-0.8.5-beta.2 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --latest=false --title 'PiliPlus NOVA 0.8.5-beta.2 · Android ARM64' \
+            --notes-file release.md "$app-arm64-v8a.apk" "$app-source.zip" SHA256SUMS

@@ -14,6 +14,14 @@
   <a href="https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/issues">回報問題</a>
 </p>
 
+## Android 公開測試
+
+**[PiliPlus NOVA 0.8.5-beta.2](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.5-beta.2)** · [Android 指南](android/) · [效能報告](docs/nova/PiliPlus-NOVA-0.8.5-beta.2-benchmark.md)
+
+從 0.8.4 升級時，請在「設定 → 關於」開啟「接收測試版更新」，再點「檢查更新」。正式通道仍保留 0.8.4。
+
+預設開啟 1080p 以上智慧起播與 Wi-Fi 預取。播放異常時，在影片右上角「⋮」開啟「使用穩定版引擎」並重新載入，即可使用 0.8.4 的下載流程。這個開關不會改變更新通道。
+
 ## Edge／Chrome 公開測試
 
 **[下載 0.8.5-beta.2 擴充程式測試版](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/extension-0.8.5-beta.2/BTR-NOVA-Extension-0.8.5-beta.2.zip)** · [原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/extension-0.8.5-beta.2/BTR-NOVA-Extension-0.8.5-beta.2-source.zip) · [測試版說明](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/extension-0.8.5-beta.2)
@@ -31,7 +39,7 @@
 [發行說明](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.4) · [SHA-256](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/SHA256SUMS) · [Android 原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/PiliPlus-NOVA-0.8.4-source.zip) · [擴充程式原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/BTR-NOVA-Extension-0.8.4-source.zip)
 
 > [!TIP]
-> **已安裝 Android 0.8.4 Beta**　到「設定 → 關於 → 檢查更新」，兩種更新通道都會收到正式版。使用舊版 nova.5 或更早版本請先手動覆蓋安裝一次，保留原有資料。
+> **已安裝 Android 0.8.4 Beta**　到「設定 → 關於 → 檢查更新」，關閉「接收測試版更新」可取得正式版。使用舊版 nova.5 或更早版本請先手動覆蓋安裝一次，保留原有資料。
 
 ## 擴充程式快速安裝
 
@@ -52,10 +60,11 @@
 
 ## Android 歷代更新
 
-App 和擴充程式共用 0.8.4 版本號。Android 依建置號碼升級。
+App 和擴充程式採用相同的版本命名方式，各自發布。Android 依建置號碼升級。
 
 | 版本 | 發布狀態 | 這一版改了什麼 |
 | --- | --- | --- |
+| [0.8.5-beta.2](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.5-beta.2) | 公開測試 | Android Rust 高畫質調度、Wi-Fi 預取、穩定版引擎開關。 |
 | [0.8.4](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.4) | 正式版 | 整合繁中介面、自訂圖示、一般影片與番劇自動選區，並修正影片能播、簡介卻空白的問題。 |
 | 0.8.4-beta.6 | 本機測試 | 一般影片詳情跟隨地區設定，換片時忽略舊回覆。 |
 | [0.8.4-beta.4](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.4-beta.4) | 公開測試 | 一般影片加入自動選區，與番劇分開儲存。 |

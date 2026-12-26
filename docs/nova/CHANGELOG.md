@@ -8,6 +8,14 @@
 
 PiliPlus NOVA 採用獨立套件與簽章。從 0.8.4 開始，App 與網頁版採用相同的版本命名方式，兩邊各自發布。Android 更新時會檢查遞增的建置號碼，所以從 `nova.5`（10005）安裝 `0.8.4-beta.2`（10007）屬於升級。
 
+### 0.8.5-beta.2 · Android Rust 高畫質加速
+
+**公開測試版 · 10013**　[發行頁](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.5-beta.2) · [APK](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5-beta.2/PiliPlus-NOVA-0.8.5-beta.2-arm64-v8a.apk) · [完整原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5-beta.2/PiliPlus-NOVA-0.8.5-beta.2-source.zip) · [效能報告](PiliPlus-NOVA-0.8.5-beta.2-benchmark.md)
+
+- 1080p 以上預設開啟智慧起播。Rust 依緩衝、播放倍速及節點速度調整分塊和備援，省電與溫度升高時減少連線。
+- 預設開啟 Wi-Fi 預取。符合條件的直連播放在最後 30 秒預取下一集或分段開頭，最多 512 KiB，可在影音設定關閉。
+- 播放異常時，在影片右上角「⋮」開啟「使用穩定版引擎」並重新載入，即可使用 0.8.4 的下載流程。這個開關不會改變更新通道。
+
 ### 0.8.4 · 一般影片和番劇分開選區
 
 **正式版 · 10012**　[發行頁](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.4) · [APK](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/PiliPlus-NOVA-0.8.4-arm64-v8a.apk) · [完整原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/PiliPlus-NOVA-0.8.4-source.zip) · [SHA-256](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/SHA256SUMS)

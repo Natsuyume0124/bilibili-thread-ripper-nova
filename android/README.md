@@ -4,14 +4,22 @@
 
 Android 7.0 以上、ARM64，套件名稱 `io.github.natsuyume0124.piliplus.nova`，正式版建置號碼 **10012**。App 可獨立運作。
 
+## 0.8.5-beta.2 公開測試 · 10013
+
+[發行說明](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.5-beta.2) · [手動安裝 APK](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5-beta.2/PiliPlus-NOVA-0.8.5-beta.2-arm64-v8a.apk) · [電腦模擬測試](../docs/nova/PiliPlus-NOVA-0.8.5-beta.2-benchmark.md)
+
+從 0.8.4 升級時，請在「設定 → 關於」開啟「接收測試版更新」，再點「檢查更新」。正式通道仍保留 0.8.4。 已安裝 0.8.5-beta.2 的裝置不會重複收到同版更新。
+
+新版預設啟用 Rust 高畫質調度與 Wi-Fi 預取。在「影音設定」可分開關閉。播放異常時，在影片右上角「⋮」開啟「使用穩定版引擎」並重新載入，即可使用 0.8.4 的下載流程。這個開關不會改變更新通道。
+
 ## 安裝與更新
 
 | 目前版本 | 如何升級 |
 | --- | --- |
 | 第一次安裝或使用 2.2.1.nova.5 及更早版本 | [下載 APK](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/PiliPlus-NOVA-0.8.4-arm64-v8a.apk)，依 Android 提示安裝。舊版更新器只認得舊格式的版本號，請手動覆蓋一次。 |
 | 0.8.4-beta.1 | 在「设置 → 关于」點「当前版本」。 |
-| 0.8.4-beta.2 至 beta.6 | 在「設定 → 關於」點「檢查更新」。兩個通道都可收到正式版。 |
-| 0.8.4 | 已是本次正式版，不會重複收到更新。 |
+| 0.8.4-beta.2 至 beta.6 | 在「設定 → 關於」點「檢查更新」。要升級至正式版請關閉「接收測試版更新」。 |
+| 0.8.4 | 已是正式版。開啟測試版通道即可檢查 0.8.5-beta.2。 |
 
 ### OTA 怎麼運作
 
@@ -35,6 +43,7 @@ Android 7.0 以上、ARM64，套件名稱 `io.github.natsuyume0124.piliplus.nova
 
 | 版本 | 發行說明 | 對應原始碼 | 校驗檔 |
 | --- | --- | --- | --- |
+| 0.8.5-beta.2 | [公開測試版](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.5-beta.2) | [source.zip](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5-beta.2/PiliPlus-NOVA-0.8.5-beta.2-source.zip) | [SHA256SUMS](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5-beta.2/SHA256SUMS) |
 | 0.8.4 | [正式版](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.4) | [source.zip](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/PiliPlus-NOVA-0.8.4-source.zip) | [SHA256SUMS](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/SHA256SUMS) |
 | 0.8.4-beta.4 | [公開測試版](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.4-beta.4) | [source.zip](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4-beta.4/PiliPlus-NOVA-0.8.4-beta.4-source.zip) | [SHA256SUMS](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4-beta.4/SHA256SUMS) |
 | 0.8.4-beta.2 | [公開測試版](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.4-beta.2) | [source.zip](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4-beta.2/PiliPlus-NOVA-0.8.4-beta.2-source.zip) | [SHA256SUMS](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4-beta.2/SHA256SUMS) |
