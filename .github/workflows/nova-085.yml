@@ -1,0 +1,68 @@
+name: Publish NOVA 0.8.5 stable
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/nova-085.yml
+permissions:
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'Natsuyume0124/bilibili-thread-ripper-nova'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Verify Android, extension and corresponding sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=PiliPlus-NOVA-0.8.5
+          web=BTR-NOVA-Extension-0.8.5
+          for file in "android/$app-arm64-v8a.zip" "android/$app-source.zip" "dist/$web.zip" "dist/$web-source.zip"; do
+            curl -fsSL --retry 5 --retry-all-errors -o "${file##*/}" "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/$file"
+          done
+          echo "18bc043dc0cfe06fcef918181b058e0d6f2726b05009ddc1ab1dd8fa06703e44  $app-arm64-v8a.zip" | sha256sum --check
+          unzip -p "$app-arm64-v8a.zip" "$app-arm64-v8a.apk" > "$app-arm64-v8a.apk"
+          cat > SHA256SUMS <<'SUMS'
+          9dd5ccebf210fcba2e83b63f2d09472ed1fdf5b043fb7b73b87909cd5e6a1a8e  PiliPlus-NOVA-0.8.5-arm64-v8a.apk
+          3d6645f4f2823ecff5ed43cbf4d1e4d2d76dd5439e8e48debc7450d1c1ef4685  PiliPlus-NOVA-0.8.5-source.zip
+          f5ab3b4e7847b4f5fd07f7a16c5eecc7d87f15db1d6507d88f76596a866890e4  BTR-NOVA-Extension-0.8.5.zip
+          e9438abb7c820e31d0a2018403a78ff00a45e3d6238d5bbb53a048409f1cd177  BTR-NOVA-Extension-0.8.5-source.zip
+          SUMS
+          sha256sum --check SHA256SUMS
+          unzip -tq "$app-source.zip"
+          unzip -q "$web.zip" -d package
+          unzip -q "$web-source.zip" -d src
+          (cd src/BTR-NOVA && node extension/build.mjs)
+          diff -qr "src/BTR-NOVA/dist/$web" "package/$web"
+      - name: Publish stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > release.md <<'NOTES'
+          ## NOVA 0.8.5 正式版
+
+          Android 與 Edge／Chrome 擴充程式採用已驗收的 0.8.5-beta.2 引擎。油猴版維持 0.8.3。
+
+          ### Android ARM64 · 10014
+
+          - 在「設定 → 關於 → 檢查更新」升級。0.8.4 和 0.8.5-beta.2 均可收到正式版，不需要切換測試版開關。手動安裝請下載下方 APK。
+          - 1080p 以上預設啟用 Rust 智慧起播、動態分塊與節點備援。符合條件時，使用 Wi-Fi 預取下一集或分段的開頭，最多 512 KiB。
+          - 若播放異常，開啟「播放頁 ⋮ → 使用穩定版引擎」並重新載入影片。此選項預設關閉，開啟後使用 0.8.4 的下載流程。
+
+          ### Edge／Chrome · 0.8.5.3
+
+          - 預設啟用 NOVA 高畫質起播與慢節點備援，包含繁中介面、番劇續播修正及 GitHub 更新提醒。新安裝預設只提示正式版。
+          - 下載 **BTR-NOVA-Extension-0.8.5.zip**。初次安裝請依[擴充程式教學](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/tree/main/extension)載入未封裝項目。舊版請先關閉地區代理，將新版檔案覆蓋到原資料夾，在擴充功能頁按「重新載入」，再重新整理 B 站。請勿同時啟用其他 BTR。
+          - 若需回退，在工具列或頁內 BTR 設定開啟「使用穩定版引擎」，重新整理影片頁。此操作保留 0.8.5 的設定介面。
+
+          [完整版本紀錄](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/blob/main/docs/nova/CHANGELOG.md) · [Android 指南](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/tree/main/android)
+
+          下方兩份以 -source.zip 結尾的檔案分別提供 Android 和擴充程式對應原始碼。可使用 SHA256SUMS 核對檔案。
+          NOTES
+          gh release create android-0.8.5 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest --title 'NOVA 0.8.5 正式版 · Android 與 Edge／Chrome 擴充程式' \
+            --notes-file release.md PiliPlus-NOVA-0.8.5-arm64-v8a.apk PiliPlus-NOVA-0.8.5-source.zip \
+            BTR-NOVA-Extension-0.8.5.zip BTR-NOVA-Extension-0.8.5-source.zip SHA256SUMS

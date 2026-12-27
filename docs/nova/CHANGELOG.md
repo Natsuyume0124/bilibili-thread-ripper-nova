@@ -8,6 +8,12 @@
 
 PiliPlus NOVA 採用獨立套件與簽章。從 0.8.4 開始，App 與網頁版採用相同的版本命名方式，兩邊各自發布。Android 更新時會檢查遞增的建置號碼，所以從 `nova.5`（10005）安裝 `0.8.4-beta.2`（10007）屬於升級。
 
+### 0.8.5 · Android 正式版 · 10014
+
+[發行說明](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.5) · [完整原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5/PiliPlus-NOVA-0.8.5-source.zip) · [SHA-256](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5/SHA256SUMS)
+
+沿用 beta.2 的 Rust 高畫質引擎、行動網路與溫度限制、Wi-Fi 下一集預取。0.8.4 和 0.8.5-beta.2 均可透過 App 更新。若要切回舊引擎，請在播放頁「⋮」開啟「使用穩定版引擎」並重新載入影片。
+
 ### 0.8.5-beta.2 · Android Rust 高畫質加速
 
 **公開測試版 · 10013**　[發行頁](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.5-beta.2) · [APK](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5-beta.2/PiliPlus-NOVA-0.8.5-beta.2-arm64-v8a.apk) · [完整原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5-beta.2/PiliPlus-NOVA-0.8.5-beta.2-source.zip) · [效能報告](PiliPlus-NOVA-0.8.5-beta.2-benchmark.md)
@@ -90,6 +96,12 @@ beta.5 只更新瀏覽器擴充程式。
 ## 網頁版版本紀錄
 
 下面列出 NOVA 分支的變更。未封裝擴充程式需手動更新，油猴版由腳本管理器更新，Android 的「接收測試版更新」不會影響瀏覽器。需要回退時，請先關閉該腳本的自動更新，再安裝指定版本。
+
+### 0.8.5 · Edge／Chrome 正式版 · 0.8.5.3
+
+[發行說明](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.5) · [完整原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5/BTR-NOVA-Extension-0.8.5-source.zip) · [SHA-256](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5/SHA256SUMS)
+
+沿用 beta.2 的 NOVA 起播、慢節點備援、分塊調度與繁中介面。正式版預設只提醒正式更新，已有設定保留。下載後覆蓋原資料夾，在瀏覽器的擴充功能頁重新載入，再重新整理 B 站。油猴版仍為 0.8.3。
 
 ### 0.8.5-beta.2 · NOVA 預設引擎與穩定版切換
 

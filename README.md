@@ -14,37 +14,29 @@
   <a href="https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/issues">回報問題</a>
 </p>
 
-## Android 公開測試
-
-**[PiliPlus NOVA 0.8.5-beta.2](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.5-beta.2)** · [Android 指南](android/) · [效能報告](docs/nova/PiliPlus-NOVA-0.8.5-beta.2-benchmark.md)
-
-從 0.8.4 升級時，請在「設定 → 關於」開啟「接收測試版更新」，再點「檢查更新」。正式通道仍保留 0.8.4。
-
-預設開啟 1080p 以上智慧起播與 Wi-Fi 預取。播放異常時，在影片右上角「⋮」開啟「使用穩定版引擎」並重新載入，即可使用 0.8.4 的下載流程。這個開關不會改變更新通道。
-
-## Edge／Chrome 公開測試
-
-**[下載 0.8.5-beta.2 擴充程式測試版](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/extension-0.8.5-beta.2/BTR-NOVA-Extension-0.8.5-beta.2.zip)** · [原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/extension-0.8.5-beta.2/BTR-NOVA-Extension-0.8.5-beta.2-source.zip) · [測試版說明](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/extension-0.8.5-beta.2)
-
-預設使用 NOVA。遇到黑畫面、卡頓或拖曳問題，可在工具列或頁內 BTR 設定開啟「使用穩定版引擎」，重新整理影片頁後生效。關閉即可切回 NOVA。
-
-## 0.8.4 正式版
+## 0.8.5 正式版
 
 | 使用裝置 | 安裝檔 | 更新方式 |
 | --- | --- | --- |
-| Android 7.0 以上 · ARM64 | **[下載 PiliPlus NOVA APK](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/PiliPlus-NOVA-0.8.4-arm64-v8a.apk)** | [App 內檢查更新](android/#安裝與更新) · 建置號碼 10012 |
-| Edge、Chrome 電腦版 | **[下載 BTR NOVA 擴充程式 ZIP](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/BTR-NOVA-Extension-0.8.4.zip)** | [解壓縮、載入與升級](extension/) · 已整合 Region Companion |
+| Android 7.0 以上 · ARM64 | **[下載 PiliPlus NOVA APK](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5/PiliPlus-NOVA-0.8.5-arm64-v8a.apk)** | [App 內檢查更新](android/#安裝與更新) · 建置號碼 10014 |
+| Edge、Chrome 電腦版 | **[下載 BTR NOVA 擴充程式 ZIP](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5/BTR-NOVA-Extension-0.8.5.zip)** | [解壓縮、載入與升級](extension/) · 已整合 Region Companion |
 | 使用 Tampermonkey 的瀏覽器 | [油猴版 0.8.3](https://raw.githubusercontent.com/Natsuyume0124/bilibili-thread-ripper-nova/main/dist/BTR-NOVA-latest.user.js) | [腳本管理器更新](docs/TUTORIAL.zh-TW.md) · 可選配 [Region Companion](region-companion/) |
 
-[發行說明](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.4) · [SHA-256](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/SHA256SUMS) · [Android 原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/PiliPlus-NOVA-0.8.4-source.zip) · [擴充程式原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/BTR-NOVA-Extension-0.8.4-source.zip)
+[發行說明](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.5) · [SHA-256](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5/SHA256SUMS) · [Android 原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5/PiliPlus-NOVA-0.8.5-source.zip) · [擴充程式原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5/BTR-NOVA-Extension-0.8.5-source.zip)
 
 > [!TIP]
-> **已安裝 Android 0.8.4 Beta**　到「設定 → 關於 → 檢查更新」，關閉「接收測試版更新」可取得正式版。使用舊版 nova.5 或更早版本請先手動覆蓋安裝一次，保留原有資料。
+> **Android OTA**　0.8.4 或 0.8.5-beta.2 使用者可到「設定 → 關於 → 檢查更新」。兩個通道都能升級至 0.8.5。nova.5 或更早版本請先手動覆蓋安裝一次。
+
+### 0.8.5 播放與回退
+
+- Android 預設在 1080p 以上使用 Rust 調整分塊與節點備援，符合條件時可透過 Wi-Fi 預取下一集開頭。詳見 [Android 指南](android/)。
+- Edge 和 Chrome 預設使用 NOVA，提供高畫質起播、節點救援、繁中介面及版本提醒。擴充程式需手動更新，油猴版維持 0.8.3。
+- 若播放異常，App 在「播放頁 ⋮」開啟「使用穩定版引擎」並重新載入影片，擴充程式在工具列或頁內設定開啟同名開關後重新整理。兩者都可切回 0.8.4 的播放流程，版本維持 0.8.5。
 
 ## 擴充程式快速安裝
 
-1. 關閉舊版地區代理，停用油猴版 BTR／NOVA、獨立 Region Companion 及其他版本的 NOVA。將 [ZIP](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/BTR-NOVA-Extension-0.8.4.zip) 解壓縮到固定位置。
-2. 在網址列輸入 `edge://extensions` 或 `chrome://extensions`，開啟「開發人員模式」，按「載入未封裝項目」。選擇直接包含 `manifest.json` 的 **BTR-NOVA-Extension-0.8.4** 資料夾。
+1. 關閉舊版地區代理，停用油猴版 BTR／NOVA、獨立 Region Companion 及其他版本的 NOVA。將 [ZIP](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5/BTR-NOVA-Extension-0.8.5.zip) 解壓縮到固定位置。
+2. 在網址列輸入 `edge://extensions` 或 `chrome://extensions`，開啟「開發人員模式」，按「載入未封裝項目」。選擇直接包含 `manifest.json` 的 **BTR-NOVA-Extension-0.8.5** 資料夾。
 3. 固定工具列圖示並重新整理 B 站。從 Beta 升級可保留原資料夾，將新版檔案覆蓋進去，按擴充功能卡片的「重新載入」。[完整步驟與面板截圖](extension/)
 
 ## 播放時可以做什麼
@@ -64,6 +56,7 @@ App 和擴充程式採用相同的版本命名方式，各自發布。Android �
 
 | 版本 | 發布狀態 | 這一版改了什麼 |
 | --- | --- | --- |
+| [0.8.5](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.5) | 正式版 | 建置 10014。沿用 beta.2 驗收的 Rust 引擎與 Wi-Fi 預取，兩個更新通道均可升級。 |
 | [0.8.5-beta.2](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.5-beta.2) | 公開測試 | Android Rust 高畫質調度、Wi-Fi 預取、穩定版引擎開關。 |
 | [0.8.4](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.4) | 正式版 | 整合繁中介面、自訂圖示、一般影片與番劇自動選區，並修正影片能播、簡介卻空白的問題。 |
 | 0.8.4-beta.6 | 本機測試 | 一般影片詳情跟隨地區設定，換片時忽略舊回覆。 |
@@ -86,6 +79,7 @@ App 和擴充程式採用相同的版本命名方式，各自發布。Android �
 | 版本 | 這一版改了什麼 |
 | --- | --- |
 | [0.8.5-beta.2 公開測試](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/extension-0.8.5-beta.2/BTR-NOVA-Extension-0.8.5-beta.2.zip) | 預設 NOVA 高畫質引擎、手動切回穩定版、繁中設定及更新提醒。 |
+| [0.8.5 擴充程式](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.5) | 高畫質起播、動態調度、穩定版引擎回退與 GitHub 更新提醒。 |
 | [0.8.4 擴充程式](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.4) | 內建 Companion，提供地區選擇、查無影片重試和番劇搜尋補查。 |
 | 0.8.4-beta.6 · 本機測試 | 只在番劇分頁實際顯示空結果時補查，已有卡片時保留原結果。 |
 | 0.8.4-beta.5 · 本機測試 | 影片不見時暫停回首頁倒數，可用大陸線路重試一次。 |
@@ -154,7 +148,7 @@ App 和擴充程式採用相同的版本命名方式，各自發布。Android �
 
 ## 網頁版開發
 
-建置 0.8.4 擴充程式請使用[完整原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.4/BTR-NOVA-Extension-0.8.4-source.zip)，步驟見壓縮檔內的 `extension/README.md`。以下指令適用於儲存庫根目錄的油猴版。
+建置 0.8.5 擴充程式請使用[完整原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5/BTR-NOVA-Extension-0.8.5-source.zip)，步驟見壓縮檔內的 `extension/README.md`。以下指令適用於儲存庫根目錄的油猴版。
 
 本專案是 [MrTangLuyao/Bilibili-thread-ripper](https://github.com/MrTangLuyao/Bilibili-thread-ripper) 的獨立分支。網頁版沿用上游核心，直接調整下載器 `src/idm-downloader.js`，並在建置時核對其他核心檔案的雜湊值。
 
