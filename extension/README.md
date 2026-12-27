@@ -1,14 +1,16 @@
-# BTR NOVA 0.8.5 · Edge 與 Chrome
+# BTR NOVA 0.8.6 · Edge 與 Chrome
 
-**[下載擴充程式 ZIP](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5/BTR-NOVA-Extension-0.8.5.zip)** · [原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5/BTR-NOVA-Extension-0.8.5-source.zip) · [版本紀錄](../docs/nova/CHANGELOG.md) · [回到首頁](../)
+**[下載擴充程式 ZIP](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.6/BTR-NOVA-Extension-0.8.6.zip)** · [原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.6/BTR-NOVA-Extension-0.8.6-source.zip) · [版本紀錄](../docs/nova/CHANGELOG.md) · [回到首頁](../)
 
-## 0.8.5 正式版
+## 0.8.6 正式版
 
-[發行說明](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.5) · [對應原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5/BTR-NOVA-Extension-0.8.5-source.zip) · [SHA-256](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.5/SHA256SUMS)
+[發行說明](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/tag/android-0.8.6) · [對應原始碼](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.6/BTR-NOVA-Extension-0.8.6-source.zip) · [SHA-256](https://github.com/Natsuyume0124/bilibili-thread-ripper-nova/releases/download/android-0.8.6/SHA256SUMS)
+
+改善高畫質起播、續播及拖曳，限制同時借用的救援名額。新增可延後或忽略的更新視窗，播放中不顯示。
 
 預設使用 NOVA。遇到黑畫面、卡頓或拖曳問題，可在工具列或頁內 BTR 設定開啟「使用穩定版引擎」，重新整理影片頁後生效。關閉即可切回 NOVA。
 
-0.8.5-beta.1 和 beta.2 可在「版本更新」按「立即檢查」。0.8.4 請手動下載。新版預設約每 12 小時檢查 GitHub，顯示 NEW 時按下方步驟手動更新。正式版預設只提示正式更新，已儲存的「包含測試版」選擇會保留。
+0.8.5 可在「版本更新」按「立即檢查」，看到 NEW 後手動下載。0.8.6 起支援頁內更新視窗，可選擇明天再提醒或忽略該版本。未封裝擴充仍需手動覆蓋並重新載入。
 
 「加速與預熱」中的「剩餘 30 秒時先下載下一集開頭」預設關閉。啟用後會以登入狀態多查一次播放網址並預取最多約 4 MB，限 NOVA 引擎與地區代理關閉時使用。
 
@@ -17,12 +19,12 @@
 1. 先將舊版地區代理設為「關閉」，停用油猴裡的 BTR／NOVA、獨立 Region Companion 以及其他 NOVA 擴充。新版已整合這些功能。
 2. 將下載的 ZIP 解壓縮到長期保留的資料夾。瀏覽器日後仍會使用這個位置。
 3. 在 Edge 網址列輸入 `edge://extensions`，Chrome 則輸入 `chrome://extensions`。開啟「開發人員模式」，選「載入未封裝項目」。
-4. 點進 **BTR-NOVA-Extension-0.8.5** 資料夾，確認裡面直接看得到 `manifest.json` 再選取。不要選上一層、ZIP 或原始碼包。
-5. 固定 NOVA 圖示，重新整理已開啟的 B 站頁面，按工具列圖示確認顯示 **v0.8.5**。
+4. 點進 **BTR-NOVA-Extension-0.8.6** 資料夾，確認裡面直接看得到 `manifest.json` 再選取。不要選上一層、ZIP 或原始碼包。
+5. 固定 NOVA 圖示，重新整理已開啟的 B 站頁面，按工具列圖示確認顯示 **v0.8.6**。
 
 ## 從舊版升級
 
-關閉手動地區代理，將新版資料夾**裡面**的檔案覆蓋到原本載入的位置，保留原路徑與設定。在瀏覽器擴充功能管理頁按 NOVA 的「重新載入」，再重新整理 B 站。未封裝版需要手動更新，內部版本號為 `0.8.5.3`。
+關閉手動地區代理，將新版資料夾**裡面**的檔案覆蓋到原本載入的位置，保留原路徑與設定。在瀏覽器擴充功能管理頁按 NOVA 的「重新載入」，再重新整理 B 站。未封裝版需要手動更新，內部版本號為 `0.8.6`。
 
 ## 使用方式
 
